@@ -1,0 +1,112 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  calculateOrderTotal,
+  calculateSellingRate,
+  validateOrderInput,
+} from './botEngine';
+import { buildPythonBotFiles } from './pythonTemplates';
+import { buildZipArchive } from './zipBuilder';
+import { DEFAULT_BOT_CONFIG, SMMVAULT_SAMPLE_SERVICES } from '../data/smmvaultServices';
+
+test('calculateSellingRate applies profit margin and currency multiplier accurately', () => {
+  const inr = calculateSellingRate(100, 35, 1.0);
+  assert.equal(inr.providerRateInr, 100);
+  assert.equal(inr.sellingRateInr, 135);
+  assert.equal(inr.profitPer1k, 35);
+
+  const usdConverted = calculateSellingRate(1.0, 25, 84.0);
+  assert.equal(usdConverted.providerRateInr, 84);
+  assert.equal(usdConverted.sellingRateInr, 105);
+  assert.equal(usdConverted.profitPer1k, 21);
+
+  // Negative margin clamps safely to 0%
+  const clamped = calculateSellingRate(50, -15, 1.0);
+  assert.equal(clamped.sellingRateInr, 50);
+  assert.equal(clamped.profitPer1k, 0);
+});
+
+test('calculateOrderTotal computes exact provider cost, customer charge, and net profit', () => {
+  const order = calculateOrderTotal(62.0, 35, 1000, 1.0);
+  assert.equal(order.providerCost, 62.0);
+  assert.equal(order.chargedAmount, 83.7);
+  assert.equal(order.profit, 21.7);
+
+  const half = calculateOrderTotal(62.0, 50, 500, 1.0);
+  assert.equal(half.providerCost, 31.0);
+  assert.equal(half.chargedAmount, 46.5);
+  assert.equal(half.profit, 15.5);
+});
+
+test('validateOrderInput enforces URL format, min/max quantity, and wallet balance', () => {
+  const svc = SMMVAULT_SAMPLE_SERVICES[0]; // min 100, max 100000, rate 62
+
+  assert.equal(
+    validateOrderInput(svc, 'not-a-link', 1000, 500, DEFAULT_BOT_CONFIG).valid,
+    false,
+  );
+  assert.equal(
+    validateOrderInput(svc, 'https://instagram.com/user', 50, 500, DEFAULT_BOT_CONFIG).valid,
+    false,
+  );
+  assert.equal(
+    validateOrderInput(svc, 'https://instagram.com/user', 1000, 10, DEFAULT_BOT_CONFIG).valid,
+    false,
+  );
+  assert.equal(
+    validateOrderInput(svc, 'https://instagram.com/user', 1000, 100, DEFAULT_BOT_CONFIG).valid,
+    true,
+  );
+  assert.equal(
+    validateOrderInput(svc, '@valid_handle', 500, 100, DEFAULT_BOT_CONFIG).valid,
+    true,
+  );
+});
+
+test('buildPythonBotFiles generates strictly read-only SMMVault sync, FamGateway SDK, colored buttons, and quoted replies', () => {
+  const customConfig = {
+    ...DEFAULT_BOT_CONFIG,
+    marginPercent: 45,
+    waitingPeriodText: '4–5 Hours',
+  };
+  const files = buildPythonBotFiles(customConfig);
+  assert.equal(files.length, 10);
+
+  const byPath = new Map(files.map((f) => [f.path, f.content]));
+  const smmSync = byPath.get('smm_sync.py') || '';
+  const payment = byPath.get('payment.py') || '';
+  const uiTheme = byPath.get('ui_theme.py') || '';
+  const botPy = byPath.get('bot.py') || '';
+  const configPy = byPath.get('config.py') || '';
+
+  // Strictly read-only: has action=services, MUST NOT execute orders with action=add
+  assert.match(smmSync, /"action":\s*"services"/);
+  assert.doesNotMatch(smmSync, /"action":\s*"add"/);
+  assert.doesNotMatch(botPy, /"action":\s*"add"/);
+
+  // Official FamGateway PyPI SDK integration
+  assert.match(payment, /from famgateway import FamGateway/);
+  assert.match(payment, /get_status/);
+
+  // Telegram Bot API 9.4 colored buttons, 3D custom emoji icons, and HTML blockquotes
+  assert.match(uiTheme, /icon_custom_emoji_id/);
+  assert.match(uiTheme, /"primary", "success", "danger"/);
+  assert.match(uiTheme, /<blockquote>/);
+  assert.match(uiTheme, /<tg-emoji emoji-id=/);
+
+  // Reflects dynamic config values
+  assert.match(configPy, /DEFAULT_MARGIN_PERCENT.*45/);
+  assert.match(configPy, /4–5 Hours/);
+});
+
+test('buildZipArchive produces a valid PKZIP buffer containing all Python bot files', () => {
+  const files = buildPythonBotFiles(DEFAULT_BOT_CONFIG);
+  const zip = buildZipArchive(files.map((f) => ({ path: f.path, content: f.content })));
+
+  // PKZIP Local File Header magic: 0x50 0x4B 0x03 0x04 ("PK\x03\x04")
+  assert.equal(zip[0], 0x50);
+  assert.equal(zip[1], 0x4b);
+  assert.equal(zip[2], 0x03);
+  assert.equal(zip[3], 0x04);
+  assert.ok(zip.length > 5000);
+});

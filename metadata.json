@@ -1,0 +1,8 @@
+{
+  "name": "SMMVault Bot Studio",
+  "description": "Configure, preview, and export a premium Python Telegram SMM reseller bot with read-only SMMVault service sync, dynamic profit margins, FamGateway UPI auto-deposits, colored buttons, and 3D custom emojis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
