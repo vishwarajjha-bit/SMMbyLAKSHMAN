@@ -23,6 +23,10 @@ def full_date_ist() -> str:
     return now_ist().strftime("%d-%m-%Y %I:%M:%S %p IST")
 
 
+def today_ist() -> str:
+    return now_ist().strftime("%d-%m-%Y")
+
+
 def fmt_num(val: float) -> int | float:
     try:
         rval = round(float(val), 2)

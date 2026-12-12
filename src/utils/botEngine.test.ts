@@ -63,14 +63,14 @@ test('validateOrderInput enforces URL format, min/max quantity, and wallet balan
   );
 });
 
-test('buildPythonBotFiles generates 14-file enterprise bundle with read-only SMMVault sync, live UPI progress, receipts, memory revive & split-power admin', () => {
+test('buildPythonBotFiles generates 15-file enterprise bundle with Best Sellers, fractional referral/VIP tiers, per-app margins, Help Guide, refill/re-order, daily report & 24/7 systemd script', () => {
   const customConfig = {
     ...DEFAULT_BOT_CONFIG,
     marginPercent: 45,
     waitingPeriodText: '4–5 Hours',
   };
   const files = buildPythonBotFiles(customConfig);
-  assert.equal(files.length, 14);
+  assert.equal(files.length, 15);
 
   const byPath = new Map(files.map((f) => [f.path, f.content]));
   const smmSync = byPath.get('smm_sync.py') || '';
@@ -81,8 +81,10 @@ test('buildPythonBotFiles generates 14-file enterprise bundle with read-only SMM
   const catalogPy = byPath.get('catalog_tree.py') || '';
   const receiptPy = byPath.get('receipt_gen.py') || '';
   const backupPy = byPath.get('memory_backup.py') || '';
+  const dbPy = byPath.get('database.py') || '';
   const configPy = byPath.get('config.py') || '';
   const reqs = byPath.get('requirements.txt') || '';
+  const systemdSh = byPath.get('install_service.sh') || '';
 
   // Strictly read-only: has action=services, MUST NOT execute orders with action=add
   assert.match(smmSync, /"action":\s*"services"/);
@@ -96,6 +98,22 @@ test('buildPythonBotFiles generates 14-file enterprise bundle with read-only SMM
   assert.match(payment, /render_upi_qr_png/);
   assert.doesNotMatch(botPy, /url=order\["upi_intent"\]/);
   assert.match(botPy, /url=order\["checkout_url"\]/);
+
+  // New v3 business upgrades: Best Sellers, Fractional Ref + VIP Discounts, Per-App Margins, Re-Order, Refill, Help & Guide, Daily Report, 24/7 systemd
+  assert.match(dbPy, /vip_ref_discount_pct/);
+  assert.match(dbPy, /app_margins_json/);
+  assert.match(dbPy, /get_daily_report_stats/);
+  assert.match(botPy, /menu:bestsellers/);
+  assert.match(botPy, /menu:help/);
+  assert.match(botPy, /reorder:/);
+  assert.match(botPy, /refill:/);
+  assert.match(botPy, /daily_report_loop/);
+  assert.match(adminPy, /adm:app_margins/);
+  assert.match(adminPy, /adm:pin_hide/);
+  assert.match(adminPy, /adm:ref_disc/);
+  assert.match(adminPy, /adm:send_daily_report/);
+  assert.match(systemdSh, /SERVICE_NAME="smmvault-bot"/);
+  assert.match(systemdSh, /Restart=always/);
 
   // Receipt PNG + PDF & Full JSON Memory Export/Revive & App-First Catalog & Split Powers
   assert.match(receiptPy, /generate_receipt_files/);

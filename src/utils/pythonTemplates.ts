@@ -21,6 +21,7 @@ export function buildPythonBotFiles(config: BotConfig): GeneratedFile[] {
     'config.py',
     'requirements.txt',
     '.env.example',
+    'install_service.sh',
     'README.md',
   ];
 

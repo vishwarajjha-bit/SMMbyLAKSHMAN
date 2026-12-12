@@ -1,4 +1,4 @@
-"""Read-Only SMMVault service catalog fetcher and dynamic margin calculator.
+"""Read-Only SMMVault service catalog fetcher and dynamic margin + VIP discount calculator.
 
 IMPORTANT: Strictly READ-ONLY (action=services ONLY). Zero automated order execution exists.
 """
@@ -14,9 +14,16 @@ import httpx
 import config
 
 
-def calculate_selling_rate(provider_rate: float, margin_percent: float, currency_multiplier: float = 1.0) -> float:
+def calculate_selling_rate(
+    provider_rate: float,
+    margin_percent: float,
+    currency_multiplier: float = 1.0,
+    discount_percent: float = 0.0,
+) -> float:
     base_inr = max(0.0, provider_rate) * max(0.01, currency_multiplier)
-    return round(base_inr * (1.0 + max(0.0, margin_percent) / 100.0), 2)
+    gross = base_inr * (1.0 + max(0.0, margin_percent) / 100.0)
+    disc = min(50.0, max(0.0, float(discount_percent)))
+    return round(gross * (1.0 - disc / 100.0), 2)
 
 
 def calculate_order_pricing(
@@ -24,9 +31,10 @@ def calculate_order_pricing(
     margin_percent: float,
     quantity: int,
     currency_multiplier: float = 1.0,
+    discount_percent: float = 0.0,
 ) -> tuple[float, float, float]:
     base_rate_inr = round(max(0.0, provider_rate) * max(0.01, currency_multiplier), 2)
-    selling_rate_inr = calculate_selling_rate(provider_rate, margin_percent, currency_multiplier)
+    selling_rate_inr = calculate_selling_rate(provider_rate, margin_percent, currency_multiplier, discount_percent)
     provider_cost = round((base_rate_inr * quantity) / 1000.0, 2)
     charged_amount = round((selling_rate_inr * quantity) / 1000.0, 2)
     profit = round(charged_amount - provider_cost, 2)

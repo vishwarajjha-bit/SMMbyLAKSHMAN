@@ -6,25 +6,29 @@ from typing import Any
 
 # Ordered Social Apps with display label, emoji key, and keyword matchers
 APP_CATALOG: list[tuple[str, str, str, tuple[str, ...]]] = [
-    ("telegram",  "Telegram",   "bolt",    ("telegram", "tg ")),
-    ("instagram", "Instagram",  "fire",    ("instagram", "insta", "ig ", "reel")),
-    ("youtube",   "YouTube",    "star",    ("youtube", "yt ", "shorts")),
-    ("facebook",  "Facebook",   "cart",    ("facebook", "fb ")),
+    ("telegram",  "Telegram",   "bolt",    ("telegram", "tg ", "[tg]", "tg-", "tele ")),
+    ("instagram", "Instagram",  "fire",    ("instagram", "insta", "ig ", "[ig]", "ig-", "igtv", "reel")),
+    ("youtube",   "YouTube",    "star",    ("youtube", "yt ", "[yt]", "yt-", "shorts", "you tube")),
+    ("facebook",  "Facebook",   "cart",    ("facebook", "fb ", "[fb]", "fb-")),
     ("tiktok",    "TikTok",     "fire",    ("tiktok", "tik tok")),
-    ("whatsapp",  "WhatsApp",   "support", ("whatsapp", "wa ")),
-    ("twitter",   "Twitter / X","bolt",    ("twitter", "tweet", "x.com", "(x)")),
+    ("whatsapp",  "WhatsApp",   "support", ("whatsapp", "wa ", "[wa]")),
+    ("twitter",   "Twitter / X","bolt",    ("twitter", "tweet", "x.com", "(x)", "[x]", " x ")),
     ("snapchat",  "Snapchat",   "star",    ("snapchat", "snap")),
+    ("threads",   "Threads",    "bolt",    ("threads",)),
+    ("spotify",   "Spotify",    "star",    ("spotify",)),
+    ("discord",   "Discord",    "support", ("discord",)),
+    ("linkedin",  "LinkedIn",   "cart",    ("linkedin",)),
     ("other",     "More Apps",  "crown",   ()),
 ]
 
 # Sub-service types per App (ordered cleanly so buttons appear in logical order)
 SUBSERVICE_RULES: dict[str, list[tuple[str, str, tuple[str, ...]]]] = {
     "telegram": [
-        ("members",    "Members & Subscribers", ("member", "subscriber", "channel", "group")),
+        ("members",    "Members & Subscribers", ("member", "subscriber", "channel", "group", "sub")),
         ("views",      "Post Views",            ("view", "impression", "auto view")),
-        ("reactions",  "Post Reactions",        ("reaction", "emoji", "like")),
+        ("reactions",  "Post Reactions",        ("reaction", "emoji", "like", "premium react")),
         ("story",      "Story Views & Likes",   ("story",)),
-        ("bot_start",  "Bot Start & Activity",  ("bot", "start", "referral", "mini app")),
+        ("bot_start",  "Bot Start & Activity",  ("bot", "start", "referral", "mini app", "tap")),
         ("comments",   "Comments & Poll Votes", ("comment", "vote", "poll")),
         ("shares",     "Shares & Boosts",       ("share", "boost", "forward")),
     ],
@@ -34,7 +38,7 @@ SUBSERVICE_RULES: dict[str, list[tuple[str, str, tuple[str, ...]]]] = {
         ("reel_views", "Reel & Video Views",    ("reel", "view", "igtv", "impression", "reach")),
         ("story",      "Story Views & Poll",    ("story",)),
         ("comments",   "Comments",              ("comment",)),
-        ("shares",     "Shares, Saves & Repost",("share", "save", "repost")),
+        ("shares",     "Shares, Saves & Repost",("share", "save", "repost", "channel")),
     ],
     "youtube": [
         ("subscribers","Subscribers",           ("subscriber", "sub")),
@@ -47,7 +51,7 @@ SUBSERVICE_RULES: dict[str, list[tuple[str, str, tuple[str, ...]]]] = {
     "facebook": [
         ("followers",  "Profile & Page Followers", ("follower", "follow")),
         ("page_likes", "Page & Post Likes",     ("like",)),
-        ("views",      "Video & Reel Views",    ("view", "watch", "live")),
+        ("views",      "Video & Reel Views",    ("view", "watch", "live", "reel")),
         ("reactions",  "Post Reactions",        ("reaction", "emoji")),
         ("groups",     "Group Members",         ("group", "member")),
         ("shares",     "Shares & Comments",     ("share", "comment")),
@@ -71,6 +75,22 @@ SUBSERVICE_RULES: dict[str, list[tuple[str, str, tuple[str, ...]]]] = {
     "snapchat": [
         ("followers",  "Followers & Spotlight", ("follower", "sub", "spotlight")),
         ("views",      "Story Views & Likes",   ("view", "story", "like")),
+    ],
+    "threads": [
+        ("followers",  "Followers",             ("follower", "follow")),
+        ("engagement", "Likes, Reposts & Views",("like", "repost", "view", "comment")),
+    ],
+    "spotify": [
+        ("plays",      "Plays & Streams",       ("play", "stream", "listener")),
+        ("followers",  "Followers & Saves",     ("follower", "save", "playlist")),
+    ],
+    "discord": [
+        ("members",    "Server Members",        ("member", "online", "offline", "boost")),
+        ("activity",   "Reactions & Requests",  ("reaction", "friend", "request")),
+    ],
+    "linkedin": [
+        ("followers",  "Followers & Connections", ("follower", "connection")),
+        ("engagement", "Likes, Shares & Views", ("like", "share", "view", "comment")),
     ],
 }
 

@@ -58,6 +58,22 @@ const INITIAL_ORDERS: SimulatedOrder[] = [
     waitingPeriod: '4–5 Hours',
     createdAt: 'Today, 14:22',
   },
+  {
+    id: 'SV10000',
+    userId: 58921044,
+    userName: 'Aarav Sharma',
+    serviceId: 401,
+    serviceName: 'Telegram Channel Members [Non-Drop • 30D Refill]',
+    category: 'Telegram Members | Non-Drop',
+    link: 'https://t.me/smmvault_updates',
+    quantity: 1000,
+    providerCost: 58.0,
+    chargedAmount: 78.3,
+    profit: 20.3,
+    status: 'completed',
+    waitingPeriod: '4–5 Hours',
+    createdAt: 'Yesterday, 19:10',
+  },
 ];
 
 const TAB_LABELS: Record<TabKey, string> = {
@@ -223,7 +239,7 @@ export default function App() {
       icon: Inbox,
       meta: pendingCount > 0 ? String(pendingCount) : undefined,
     },
-    { key: 'code', label: 'Python Bot Code', icon: Code2, meta: '14 files' },
+    { key: 'code', label: 'Python Bot Code', icon: Code2, meta: '15 files' },
   ];
 
   return (
@@ -474,34 +490,34 @@ export default function App() {
                   <ol className="divide-y divide-slate-100 text-sm">
                     <li className="py-3 first:pt-0">
                       <div className="font-semibold text-slate-900">
-                        01. App-First Read-Only SMMVault Catalog
+                        01. App-First Catalog, Best Sellers &amp; Per-App Profit Margins
                       </div>
                       <p className="text-slate-600 text-xs mt-1 leading-relaxed">
-                        Syncs services from <span className="font-mono text-slate-800">smmvault.in/api/v2</span> (<span className="font-mono text-slate-800">action=services</span> only) and auto-organizes them by Social App (Telegram, Instagram, YouTube, Facebook, TikTok, WhatsApp) → Sub-Service (Members, Post Views, Reactions, Followers, Likes). Zero auto-execution code exists.
+                        Read-only sync from <span className="font-mono text-slate-800">smmvault.in/api/v2</span> (<span className="font-mono text-slate-800">action=services</span> only) auto-grouped by Social App → Sub-Service, plus Admin-pinned <strong>Best Sellers</strong>, <strong>Hide Services</strong>, and custom <strong>Per-App Margins</strong>.
                       </p>
                     </li>
                     <li className="py-3">
                       <div className="font-semibold text-slate-900">
-                        02. Live UPI Progress Bar + Official PNG &amp; PDF Invoices
+                        02. Zero-Fee UPI Progress Bar + Official PNG &amp; PDF Invoices
                       </div>
                       <p className="text-slate-600 text-xs mt-1 leading-relaxed">
-                        Generates local high-res UPI QRs via <span className="font-mono text-slate-800">famgateway</span> + <span className="font-mono text-slate-800">qrcode</span>, animates a live payment scanning progress bar beneath the QR, and sends a verified dark-navy PNG receipt + A4 PDF invoice the instant bank payment settles.
+                        Generates local crisp UPI QRs via <span className="font-mono text-slate-800">famgateway</span> + <span className="font-mono text-slate-800">qrcode</span>, animates a live payment scanning progress bar beneath the QR, and sends a dark-navy PNG receipt + A4 PDF invoice automatically.
                       </p>
                     </li>
                     <li className="py-3">
                       <div className="font-semibold text-slate-900">
-                        03. Full Log Channel, Auto-Backup &amp; Memory Revive (.json)
+                        03. Fractional Referral ₹, Auto VIP Discounts &amp; 1-Tap Re-Order / Refill
                       </div>
                       <p className="text-slate-600 text-xs mt-1 leading-relaxed">
-                        Streams every new join, QR session, verified UPI receipt, manual order ({config.waitingPeriodText} wait), status change, promo &amp; ban to your Log Channel, plus supports 1-click full <span className="font-mono text-slate-800">.json</span> Memory Export &amp; Revive across servers.
+                        Admin sets exact fractional ₹/referral (e.g. ₹0.2, ₹0.3, ₹1), VIP Referral Limit + Discount %, and Reseller Deposit Tier %. Users enjoy a multi-tab quoted <strong>Help &amp; Guide</strong>, 1-tap <strong>Re-Order</strong>, and 1-tap <strong>Refill Requests</strong>.
                       </p>
                     </li>
                     <li className="py-3 last:pb-0">
                       <div className="font-semibold text-slate-900">
-                        04. Split-Power Admin Control Room &amp; Bot API 9.4 UI
+                        04. 11:59 PM IST Profit Report, Memory Revive &amp; 24/7 EC2 Service
                       </div>
                       <p className="text-slate-600 text-xs mt-1 leading-relaxed">
-                        Super Owner can add/remove sub-admins with 12 granular toggle powers, manage Force-Subscribe, Promo Codes, Maintenance Mode, Targeted Broadcasts, Brand Logo, and 3D custom emojis inside colored buttons (<span className="font-mono text-slate-800">primary</span>, <span className="font-mono text-slate-800">success</span>, <span className="font-mono text-slate-800">danger</span>).
+                        Posts automated daily profit summaries to your Log Channel, includes 12 Split Admin Powers + full <span className="font-mono text-slate-800">.json</span> Memory Export/Revive, and ships with <span className="font-mono text-slate-800">install_service.sh</span> for 24/7 EC2 auto-restart.
                       </p>
                     </li>
                   </ol>

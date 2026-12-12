@@ -36,6 +36,8 @@ interface TelegramSimulatorProps {
 type SimScreen =
   | { type: 'menu' }
   | { type: 'apps' }
+  | { type: 'bestsellers' }
+  | { type: 'help'; section: 'main' | 'upi' | 'order' | 'vip' | 'refill' }
   | { type: 'subservices'; platform: SmmService['platform'] }
   | { type: 'services'; platform: SmmService['platform']; category: string }
   | { type: 'service_detail'; service: SmmService }
@@ -173,6 +175,7 @@ export function TelegramSimulator({
   const [customDeposit, setCustomDeposit] = useState('150');
   const [simNotice, setSimNotice] = useState<string | null>(null);
   const [scanTick, setScanTick] = useState(1);
+  const [refillRequestedIds, setRefillRequestedIds] = useState<Record<string, boolean>>({});
 
   React.useEffect(() => {
     if (screen.type !== 'deposit_qr' || screen.settled) return;
@@ -361,24 +364,221 @@ export function TelegramSimulator({
                   onClick={() => setScreen({ type: 'apps' })}
                 />
                 <ColoredTgButton
+                  label="Best Sellers"
+                  style="success"
+                  iconSlot="fire"
+                  onClick={() => setScreen({ type: 'bestsellers' })}
+                />
+              </div>
+              <div className="flex gap-2">
+                <ColoredTgButton
                   label="Add Funds (UPI)"
                   style="success"
                   iconSlot="wallet"
                   onClick={() => setScreen({ type: 'deposit_menu' })}
                 />
-              </div>
-              <div className="flex gap-2">
                 <ColoredTgButton
                   label={`My Orders (${orders.length})`}
                   style="primary"
                   iconSlot="clock"
                   onClick={() => setScreen({ type: 'my_orders' })}
                 />
+              </div>
+              <div className="flex gap-2">
+                <ColoredTgButton
+                  label="Help & Guide"
+                  style="primary"
+                  iconSlot="star"
+                  onClick={() => setScreen({ type: 'help', section: 'main' })}
+                />
                 <ColoredTgButton
                   label="Admin Panel"
                   style="danger"
                   iconSlot="admin"
                   onClick={() => setScreen({ type: 'admin_home' })}
+                />
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* SCREEN: BEST SELLERS */}
+        {screen.type === 'bestsellers' && (() => {
+          const topPackages = services.slice(0, 5);
+          return (
+            <>
+              {renderQuotedBubble(
+                'fire',
+                'Top Best-Selling Packages',
+                <div className="space-y-2">
+                  {topPackages.map((svc) => {
+                    const price = calculateSellingRate(
+                      svc.providerRate,
+                      config.marginPercent,
+                      config.currencyMultiplier,
+                    );
+                    return (
+                      <div key={svc.service} className="border-b border-slate-700/50 pb-1.5 last:border-0 last:pb-0">
+                        <div className="font-semibold text-white text-xs">
+                          #{svc.service} · {svc.name}
+                        </div>
+                        <div className="text-xs text-emerald-300 font-mono tabular-nums">
+                          {formatInr(price.sellingRateInr)} / 1,000 {svc.refill ? '· Refill' : ''}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>,
+                'Admin can pin or unpin any Service ID in Orders & Catalog -> Pin / Hide Services.',
+              )}
+              <div className="space-y-1.5">
+                {topPackages.map((svc) => {
+                  const price = calculateSellingRate(
+                    svc.providerRate,
+                    config.marginPercent,
+                    config.currencyMultiplier,
+                  );
+                  return (
+                    <div key={svc.service} className="flex">
+                      <ColoredTgButton
+                        label={`#${svc.service} · ${formatInr(price.sellingRateInr)}/1K · ${svc.platform}`}
+                        style="success"
+                        iconSlot="fire"
+                        onClick={() => {
+                          setOrderQty(String(Math.max(svc.min, 1000)));
+                          setFormError(null);
+                          setScreen({ type: 'service_detail', service: svc });
+                        }}
+                      />
+                    </div>
+                  );
+                })}
+                <div className="flex gap-2 pt-1">
+                  <ColoredTgButton
+                    label="All Social Apps"
+                    style="primary"
+                    iconSlot="cart"
+                    onClick={() => setScreen({ type: 'apps' })}
+                  />
+                  <ColoredTgButton
+                    label="Main Menu"
+                    style="danger"
+                    iconSlot="cross"
+                    onClick={() => setScreen({ type: 'menu' })}
+                  />
+                </div>
+              </div>
+            </>
+          );
+        })()}
+
+        {/* SCREEN: PREMIUM QUOTED HELP & GUIDE */}
+        {screen.type === 'help' && (
+          <>
+            {screen.section === 'main' &&
+              renderQuotedBubble(
+                'star',
+                `${config.botName} · Help & Quick Guide`,
+                <div className="space-y-1.5 text-xs">
+                  <p>
+                    <Tg3DEmoji slot="crown" /> Welcome to the official{' '}
+                    <strong className="text-white">{config.botName}</strong> knowledge center!
+                  </p>
+                  <p>
+                    <Tg3DEmoji slot="bolt" /> <strong className="text-white">Fast Setup:</strong> Add Funds (0% UPI fee) → Pick App &amp; Package → Paste Link → Relax.
+                  </p>
+                  <p>
+                    <Tg3DEmoji slot="star" /> <strong className="text-white">Refer &amp; VIP:</strong> Earn fractional ₹/ref + unlock automatic VIP discounts forever.
+                  </p>
+                  <p>
+                    <Tg3DEmoji slot="support" /> <strong className="text-white">Official Desk:</strong> @{config.supportUsername}
+                  </p>
+                </div>,
+                'Tap any guide topic below for step-by-step instructions:',
+              )}
+
+            {screen.section === 'upi' &&
+              renderQuotedBubble(
+                'wallet',
+                'Guide: Instant Zero-Fee UPI Deposit',
+                <div className="space-y-1.5 text-xs">
+                  <p><Tg3DEmoji slot="bolt" /> <strong className="text-white">Step 1:</strong> Tap Add Funds (UPI) &amp; pick a quick pack or custom amount (Min ₹{config.minDepositInr}).</p>
+                  <p><Tg3DEmoji slot="fire" /> <strong className="text-white">Step 2:</strong> Scan the QR in GPay, PhonePe, Paytm or tap the green Checkout button.</p>
+                  <p><Tg3DEmoji slot="clock" /> <strong className="text-white">Step 3:</strong> Live animated progress bar detects settlement automatically (0% fee).</p>
+                  <p><Tg3DEmoji slot="check" /> <strong className="text-white">Step 4:</strong> Receive instant wallet credit + official PNG Receipt &amp; A4 PDF Invoice.</p>
+                </div>,
+              )}
+
+            {screen.section === 'order' &&
+              renderQuotedBubble(
+                'cart',
+                'Guide: How to Place & Re-Order',
+                <div className="space-y-1.5 text-xs">
+                  <p><Tg3DEmoji slot="star" /> <strong className="text-white">Step 1:</strong> Open Order Services or Best Sellers and choose your platform package.</p>
+                  <p><Tg3DEmoji slot="bolt" /> <strong className="text-white">Step 2:</strong> Send the public post/channel link or @username and desired quantity.</p>
+                  <p><Tg3DEmoji slot="clock" /> <strong className="text-white">Fulfillment:</strong> Delivered manually within <strong className="text-sky-300">{config.waitingPeriodText}</strong> with instant alerts.</p>
+                  <p><Tg3DEmoji slot="fire" /> <strong className="text-white">1-Tap Re-Order:</strong> Inside My Orders, tap Re-Order to repeat any past order in 2 seconds!</p>
+                </div>,
+              )}
+
+            {screen.section === 'vip' &&
+              renderQuotedBubble(
+                'crown',
+                'Guide: Refer & Earn + VIP Auto-Discounts',
+                <div className="space-y-1.5 text-xs">
+                  <p><Tg3DEmoji slot="star" /> <strong className="text-white">Per-Referral Cash:</strong> Admin-editable fractional ₹ credit (e.g. ₹0.2, ₹0.3, ₹0.5, ₹1) per verified friend.</p>
+                  <p><Tg3DEmoji slot="crown" /> <strong className="text-white">VIP Referral Limit:</strong> Cross the Admin-set referral limit (e.g. 10 refs) to unlock automatic <strong className="text-emerald-300">-5% OFF</strong> every order!</p>
+                  <p><Tg3DEmoji slot="wallet" /> <strong className="text-white">Reseller Deposit Tier:</strong> Reach ₹1,000 total UPI deposits to unlock <strong className="text-emerald-300">-8% OFF</strong> forever!</p>
+                </div>,
+                'All thresholds and discount percentages are 100% live-editable in Admin -> Economy & Promos.',
+              )}
+
+            {screen.section === 'refill' &&
+              renderQuotedBubble(
+                'check',
+                'Guide: Refill & Refund Policy',
+                <div className="space-y-1.5 text-xs">
+                  <p><Tg3DEmoji slot="bolt" /> <strong className="text-white">1-Tap Refill:</strong> On any completed refill-eligible order inside My Orders, tap Refill to alert our team immediately.</p>
+                  <p><Tg3DEmoji slot="wallet" /> <strong className="text-white">Instant Refund:</strong> Unfulfillable orders refund 100% straight back to your bot wallet.</p>
+                  <p><Tg3DEmoji slot="support" /> <strong className="text-white">Escalation:</strong> Reach @{config.supportUsername} anytime.</p>
+                </div>,
+              )}
+
+            <div className="space-y-2">
+              <div className="flex gap-2">
+                <ColoredTgButton
+                  label="How to Add Funds"
+                  style={screen.section === 'upi' ? 'success' : 'primary'}
+                  iconSlot="wallet"
+                  onClick={() => setScreen({ type: 'help', section: 'upi' })}
+                />
+                <ColoredTgButton
+                  label="How to Order"
+                  style={screen.section === 'order' ? 'success' : 'primary'}
+                  iconSlot="cart"
+                  onClick={() => setScreen({ type: 'help', section: 'order' })}
+                />
+              </div>
+              <div className="flex gap-2">
+                <ColoredTgButton
+                  label="Refer & VIP"
+                  style={screen.section === 'vip' ? 'success' : 'primary'}
+                  iconSlot="crown"
+                  onClick={() => setScreen({ type: 'help', section: 'vip' })}
+                />
+                <ColoredTgButton
+                  label="Refill Policy"
+                  style={screen.section === 'refill' ? 'success' : 'primary'}
+                  iconSlot="check"
+                  onClick={() => setScreen({ type: 'help', section: 'refill' })}
+                />
+              </div>
+              <div className="flex">
+                <ColoredTgButton
+                  label="Main Menu"
+                  style="danger"
+                  iconSlot="cross"
+                  onClick={() => setScreen({ type: 'menu' })}
                 />
               </div>
             </div>
@@ -961,7 +1161,7 @@ export function TelegramSimulator({
           );
         })()}
 
-        {/* SCREEN: MY ORDERS */}
+        {/* SCREEN: MY ORDERS (WITH 1-TAP RE-ORDER & REFILL) */}
         {screen.type === 'my_orders' && (
           <>
             {renderQuotedBubble(
@@ -970,33 +1170,68 @@ export function TelegramSimulator({
               orders.length === 0 ? (
                 <p className="text-xs text-slate-300">No orders placed yet.</p>
               ) : (
-                <div className="space-y-2">
-                  {orders.slice(0, 6).map((o) => (
-                    <div key={o.id} className="border-b border-slate-700/50 pb-2 last:border-0 last:pb-0 text-xs">
-                      <div className="flex items-center justify-between font-mono">
-                        <span className="font-semibold text-white">{o.id}</span>
-                        <span
-                          className={
-                            o.status === 'completed'
-                              ? 'text-emerald-300'
-                              : o.status === 'refunded'
-                                ? 'text-rose-300'
-                                : 'text-amber-300'
-                          }
-                        >
-                          {o.status === 'pending'
-                            ? `Waiting (${o.waitingPeriod})`
-                            : o.status.toUpperCase()}
-                        </span>
+                <div className="space-y-2.5">
+                  {orders.slice(0, 6).map((o) => {
+                    const matchedSvc = services.find((s) => s.service === o.serviceId) || services[0];
+                    const refillQueued = Boolean(refillRequestedIds[o.id]);
+                    return (
+                      <div key={o.id} className="border-b border-slate-700/50 pb-2.5 last:border-0 last:pb-0 text-xs space-y-1.5">
+                        <div className="flex items-center justify-between font-mono">
+                          <span className="font-semibold text-white">{o.id}</span>
+                          <span
+                            className={
+                              o.status === 'completed'
+                                ? 'text-emerald-300'
+                                : o.status === 'refunded'
+                                  ? 'text-rose-300'
+                                  : 'text-amber-300'
+                            }
+                          >
+                            {o.status === 'pending'
+                              ? `Waiting (${o.waitingPeriod})`
+                              : refillQueued
+                                ? 'COMPLETED · REFILL QUEUED'
+                                : o.status.toUpperCase()}
+                          </span>
+                        </div>
+                        <div className="text-slate-300 truncate">{o.serviceName}</div>
+                        <div className="text-slate-400 font-mono tabular-nums">
+                          Qty {o.quantity.toLocaleString('en-IN')} · {formatInr(o.chargedAmount)}
+                        </div>
+                        <div className="flex gap-1.5 pt-0.5">
+                          {matchedSvc && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOrderLink(o.link);
+                                setOrderQty(String(o.quantity));
+                                setFormError(null);
+                                setScreen({ type: 'order_form', service: matchedSvc });
+                              }}
+                              className="px-2.5 py-1 rounded bg-emerald-600/90 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              Re-Order #{o.id}
+                            </button>
+                          )}
+                          {o.status === 'completed' && !refillQueued && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRefillRequestedIds((prev) => ({ ...prev, [o.id]: true }));
+                                setSimNotice(`Refill request sent to Admin team for #${o.id}!`);
+                              }}
+                              className="px-2.5 py-1 rounded bg-blue-600/90 hover:bg-blue-500 text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              Request Refill
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <div className="text-slate-300 truncate">{o.serviceName}</div>
-                      <div className="text-slate-400 font-mono tabular-nums">
-                        Qty {o.quantity.toLocaleString('en-IN')} · {formatInr(o.chargedAmount)}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ),
+              'Tap Re-Order to repeat any past order with link pre-filled, or Request Refill on completed orders.',
             )}
             <div className="flex gap-2">
               <ColoredTgButton

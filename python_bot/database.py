@@ -141,6 +141,8 @@ class Database:
             "ALTER TABLE deposits ADD COLUMN chat_id INTEGER DEFAULT 0",
             "ALTER TABLE deposits ADD COLUMN qr_msg_id INTEGER DEFAULT 0",
             "ALTER TABLE deposits ADD COLUMN status_msg_id INTEGER DEFAULT 0",
+            "ALTER TABLE orders ADD COLUMN refill_requested_at TEXT DEFAULT ''",
+            "ALTER TABLE orders ADD COLUMN refill_eligible INTEGER DEFAULT 0",
         ]
         for sql in migrations:
             try:
@@ -158,8 +160,15 @@ class Database:
             "welcome_bonus": "0.0",
             "bonus_enabled": "0",
             "referral_enabled": "1",
-            "ref_bonus": "5.0",
+            "ref_bonus": "0.5",
             "vip_ref_target": "10",
+            "vip_ref_discount_pct": "5.0",
+            "vip_deposit_target": "1000.0",
+            "vip_deposit_discount_pct": "8.0",
+            "app_margins_json": "{}",
+            "pinned_services_json": "[]",
+            "hidden_services_json": "[]",
+            "last_daily_report_date": "",
             "log_channel_id": "0",
             "log_channel_title": "Not Configured",
             "backup_channel_id": "0",
@@ -180,6 +189,23 @@ class Database:
             (config.DEFAULT_SUPER_OWNER_ID, all_p, config.DEFAULT_SUPER_OWNER_ID, config.full_date_ist()),
         )
         self.conn.commit()
+        self.reclassify_cached_services()
+
+    def reclassify_cached_services(self) -> int:
+        """Auto-classify any migrated v1 services_cache rows into App -> Sub-Service folders."""
+        rows = self.conn.execute("SELECT service_id, category, name, app_key, sub_key FROM services_cache").fetchall()
+        updated = 0
+        for r in rows:
+            app_k, sub_k = classify_service(str(r["category"]), str(r["name"]))
+            if app_k != r["app_key"] or sub_k != r["sub_key"]:
+                self.conn.execute(
+                    "UPDATE services_cache SET app_key = ?, sub_key = ? WHERE service_id = ?",
+                    (app_k, sub_k, int(r["service_id"])),
+                )
+                updated += 1
+        if updated:
+            self.conn.commit()
+        return updated
 
     # ---------- Settings ----------
     def get_setting(self, key: str, default: str = "") -> str:
@@ -216,6 +242,97 @@ class Database:
 
     def get_margin_percent(self) -> float:
         return max(0.0, self.get_float("margin_percent", config.DEFAULT_MARGIN_PERCENT))
+
+    def get_app_margins(self) -> dict[str, float]:
+        try:
+            raw = json.loads(self.get_setting("app_margins_json", "{}"))
+            return {str(k): max(0.0, float(v)) for k, v in raw.items()} if isinstance(raw, dict) else {}
+        except Exception:
+            return {}
+
+    def set_app_margin(self, app_key: str, margin: float | None) -> None:
+        margins = self.get_app_margins()
+        if margin is None:
+            margins.pop(app_key, None)
+        else:
+            margins[app_key] = round(max(0.0, float(margin)), 2)
+        self.set_setting("app_margins_json", json.dumps(margins))
+
+    def get_effective_margin(self, app_key: str | None = None) -> float:
+        if app_key:
+            margins = self.get_app_margins()
+            if app_key in margins:
+                return margins[app_key]
+        return self.get_margin_percent()
+
+    def get_pinned_services(self) -> list[int]:
+        try:
+            raw = json.loads(self.get_setting("pinned_services_json", "[]"))
+            return [int(x) for x in raw] if isinstance(raw, list) else []
+        except Exception:
+            return []
+
+    def toggle_pinned_service(self, service_id: int) -> bool:
+        pinned = self.get_pinned_services()
+        if service_id in pinned:
+            pinned = [x for x in pinned if x != service_id]
+            added = False
+        else:
+            pinned.append(service_id)
+            added = True
+        self.set_setting("pinned_services_json", json.dumps(pinned))
+        return added
+
+    def get_hidden_services(self) -> set[int]:
+        try:
+            raw = json.loads(self.get_setting("hidden_services_json", "[]"))
+            return {int(x) for x in raw} if isinstance(raw, list) else set()
+        except Exception:
+            return set()
+
+    def toggle_hidden_service(self, service_id: int) -> bool:
+        hidden = self.get_hidden_services()
+        if service_id in hidden:
+            hidden.remove(service_id)
+            is_hidden = False
+        else:
+            hidden.add(service_id)
+            is_hidden = True
+        self.set_setting("hidden_services_json", json.dumps(sorted(hidden)))
+        return is_hidden
+
+    def get_user_discount_info(self, user: dict[str, Any]) -> dict[str, Any]:
+        ref_target = max(1, self.get_int("vip_ref_target", 10))
+        ref_disc = max(0.0, self.get_float("vip_ref_discount_pct", 5.0))
+        dep_target = max(1.0, self.get_float("vip_deposit_target", 1000.0))
+        dep_disc = max(0.0, self.get_float("vip_deposit_discount_pct", 8.0))
+
+        refs = int(user.get("referrals", 0))
+        paid = float(user.get("total_paid_inr", 0.0))
+        ref_unlocked = refs >= ref_target and ref_disc > 0
+        dep_unlocked = paid >= dep_target and dep_disc > 0
+
+        active_disc = 0.0
+        tier = "Standard Member"
+        if ref_unlocked and ref_disc >= active_disc:
+            active_disc = ref_disc
+            tier = f"VIP Referrer (-{config.fmt_num(ref_disc)}% OFF)"
+        if dep_unlocked and dep_disc > active_disc:
+            active_disc = dep_disc
+            tier = f"Reseller Pro (-{config.fmt_num(dep_disc)}% OFF)"
+        elif ref_unlocked and dep_unlocked:
+            tier = f"VIP Reseller (-{config.fmt_num(active_disc)}% OFF)"
+
+        return {
+            "discount_pct": round(min(50.0, active_disc), 2),
+            "tier_label": tier,
+            "ref_unlocked": ref_unlocked,
+            "deposit_unlocked": dep_unlocked,
+            "ref_target": ref_target,
+            "ref_disc": ref_disc,
+            "dep_target": dep_target,
+            "dep_disc": dep_disc,
+        }
 
     def get_currency_multiplier(self) -> float:
         return max(0.01, self.get_float("currency_multiplier", config.DEFAULT_CURRENCY_MULTIPLIER))
@@ -382,7 +499,7 @@ class Database:
         ref_id = u.get("referred_by")
         if not ref_id or int(ref_id) == user_id or int(u.get("ref_rewarded", 0)) == 1:
             return None
-        bonus = self.get_float("ref_bonus", 5.0)
+        bonus = round(max(0.0, self.get_float("ref_bonus", 0.5)), 2)
         self.conn.execute("UPDATE users SET ref_rewarded = 1 WHERE user_id = ?", (user_id,))
         self.conn.execute(
             "UPDATE users SET balance = ROUND(balance + ?, 2), referrals = referrals + 1 WHERE user_id = ?",
@@ -390,7 +507,17 @@ class Database:
         )
         self.conn.commit()
         ref_u = self.get_user(int(ref_id))
-        return {"referrer_id": int(ref_id), "bonus": bonus, "referrals": int(ref_u["referrals"]), "new_balance": float(ref_u["balance"])}
+        vip_target = max(1, self.get_int("vip_ref_target", 10))
+        vip_disc = max(0.0, self.get_float("vip_ref_discount_pct", 5.0))
+        just_unlocked = int(ref_u["referrals"]) == vip_target and vip_disc > 0
+        return {
+            "referrer_id": int(ref_id),
+            "bonus": bonus,
+            "referrals": int(ref_u["referrals"]),
+            "new_balance": float(ref_u["balance"]),
+            "just_unlocked_vip": just_unlocked,
+            "vip_discount_pct": vip_disc,
+        }
 
     def top_referrers(self, limit: int = 10) -> list[dict[str, Any]]:
         rows = self.conn.execute(
@@ -492,24 +619,70 @@ class Database:
         return count
 
     def get_app_counts(self) -> dict[str, int]:
-        rows = self.conn.execute("SELECT app_key, COUNT(*) AS c FROM services_cache GROUP BY app_key").fetchall()
-        return {str(r["app_key"]): int(r["c"]) for r in rows}
+        hidden = self.get_hidden_services()
+        rows = self.conn.execute("SELECT service_id, app_key FROM services_cache").fetchall()
+        counts: dict[str, int] = {}
+        for r in rows:
+            if int(r["service_id"]) in hidden:
+                continue
+            k = str(r["app_key"])
+            counts[k] = counts.get(k, 0) + 1
+        return counts
 
     def get_subservice_counts(self, app_key: str) -> dict[str, int]:
+        hidden = self.get_hidden_services()
         rows = self.conn.execute(
-            "SELECT sub_key, COUNT(*) AS c FROM services_cache WHERE app_key = ? GROUP BY sub_key",
+            "SELECT service_id, sub_key FROM services_cache WHERE app_key = ?",
             (app_key,),
         ).fetchall()
-        return {str(r["sub_key"]): int(r["c"]) for r in rows}
+        counts: dict[str, int] = {}
+        for r in rows:
+            if int(r["service_id"]) in hidden:
+                continue
+            k = str(r["sub_key"])
+            counts[k] = counts.get(k, 0) + 1
+        return counts
 
     def list_services_by_app_sub(self, app_key: str, sub_key: str) -> list[dict[str, Any]]:
+        hidden = self.get_hidden_services()
         rows = self.conn.execute(
             "SELECT * FROM services_cache WHERE app_key = ? AND sub_key = ? ORDER BY provider_rate ASC",
             (app_key, sub_key),
         ).fetchall()
-        return [dict(r) for r in rows]
+        return [dict(r) for r in rows if int(r["service_id"]) not in hidden]
+
+    def list_best_seller_services(self, limit: int = 8) -> list[dict[str, Any]]:
+        hidden = self.get_hidden_services()
+        pinned = [sid for sid in self.get_pinned_services() if sid not in hidden]
+        results: list[dict[str, Any]] = []
+        for sid in pinned:
+            svc = self.get_service(sid)
+            if svc:
+                results.append(svc)
+            if len(results) >= limit:
+                return results
+        if results:
+            return results
+        # Smart fallback if admin hasn't pinned custom Best Sellers yet
+        rows = self.conn.execute(
+            "SELECT * FROM services_cache WHERE app_key IN ('telegram', 'instagram', 'youtube', 'facebook', 'whatsapp') ORDER BY refill DESC, provider_rate ASC LIMIT 40"
+        ).fetchall()
+        seen_apps: dict[str, int] = {}
+        for r in rows:
+            d = dict(r)
+            if int(d["service_id"]) in hidden:
+                continue
+            ak = str(d["app_key"])
+            if seen_apps.get(ak, 0) >= 2:
+                continue
+            seen_apps[ak] = seen_apps.get(ak, 0) + 1
+            results.append(d)
+            if len(results) >= limit:
+                break
+        return results
 
     def search_services(self, query: str, limit: int = 12) -> list[dict[str, Any]]:
+        hidden = self.get_hidden_services()
         q = f"%{query.strip()}%"
         rows = self.conn.execute(
             """
@@ -518,17 +691,20 @@ class Database:
             ORDER BY provider_rate ASC
             LIMIT ?
             """,
-            (q, q, query.strip(), limit),
+            (q, q, query.strip(), limit * 2),
         ).fetchall()
-        return [dict(r) for r in rows]
+        out = [dict(r) for r in rows if int(r["service_id"]) not in hidden]
+        return out[:limit]
 
     def get_service(self, service_id: int) -> dict[str, Any] | None:
         row = self.conn.execute("SELECT * FROM services_cache WHERE service_id = ?", (service_id,)).fetchone()
         return dict(row) if row else None
 
     def count_services(self) -> int:
+        hidden = self.get_hidden_services()
         row = self.conn.execute("SELECT COUNT(*) AS c FROM services_cache").fetchone()
-        return int(row["c"]) if row else 0
+        total = int(row["c"]) if row else 0
+        return max(0, total - len(hidden))
 
     # ---------- FamGateway Deposits ----------
     def create_deposit(
@@ -630,8 +806,8 @@ class Database:
             """
             INSERT INTO orders
             (order_code, user_id, service_id, service_name, category, link, quantity,
-             provider_cost, charged_amount, profit, status, waiting_period, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+             provider_cost, charged_amount, profit, status, waiting_period, refill_eligible, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
             """,
             (
                 temp_code,
@@ -645,6 +821,7 @@ class Database:
                 round(charged_amount, 2),
                 profit,
                 waiting_period,
+                1 if service.get("refill") else 0,
                 now,
                 now,
             ),
@@ -687,6 +864,56 @@ class Database:
             )
         self.conn.commit()
         return self.get_order_by_code(order_code)
+
+    def mark_order_refill_requested(self, order_code: str) -> dict[str, Any] | None:
+        now = config.full_date_ist()
+        self.conn.execute(
+            "UPDATE orders SET refill_requested_at = ?, updated_at = ? WHERE order_code = ?",
+            (now, now, order_code),
+        )
+        self.conn.commit()
+        return self.get_order_by_code(order_code)
+
+    def get_order(self, order_code: str) -> dict[str, Any] | None:
+        return self.get_order_by_code(order_code)
+
+    def mark_order_refill_done(self, order_code: str) -> dict[str, Any] | None:
+        now = config.full_date_ist()
+        self.conn.execute(
+            "UPDATE orders SET refill_requested_at = 'DONE', admin_note = ?, updated_at = ? WHERE order_code = ?",
+            (f"Refilled {now}", now, order_code),
+        )
+        self.conn.commit()
+        return self.get_order_by_code(order_code)
+
+    def get_daily_report_stats(self, date_prefix: str | None = None) -> dict[str, Any]:
+        prefix = date_prefix or config.today_ist()
+        new_users = self.conn.execute("SELECT COUNT(*) AS c FROM users WHERE created_at LIKE ?", (f"{prefix}%",)).fetchone()["c"]
+        dep_today = self.conn.execute(
+            "SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS c FROM deposits WHERE status = 'success' AND created_at LIKE ?",
+            (f"{prefix}%",),
+        ).fetchone()
+        ord_placed = self.conn.execute(
+            "SELECT COUNT(*) AS c, COALESCE(SUM(charged_amount), 0) AS charged, COALESCE(SUM(provider_cost), 0) AS cost, COALESCE(SUM(profit), 0) AS prof FROM orders WHERE created_at LIKE ? AND status != 'refunded'",
+            (f"{prefix}%",),
+        ).fetchone()
+        ord_comp = self.conn.execute(
+            "SELECT COUNT(*) AS c, COALESCE(SUM(profit), 0) AS prof FROM orders WHERE status = 'completed' AND updated_at LIKE ?",
+            (f"{prefix}%",),
+        ).fetchone()
+        pending_now = self.conn.execute("SELECT COUNT(*) AS c FROM orders WHERE status IN ('pending', 'processing')").fetchone()["c"]
+        return {
+            "date": prefix,
+            "new_users": int(new_users),
+            "deposits_inr": round(float(dep_today["total"]), 2),
+            "deposits_count": int(dep_today["c"]),
+            "orders_total": int(ord_placed["c"]),
+            "orders_completed": int(ord_comp["c"]),
+            "revenue": round(float(ord_placed["charged"]), 2),
+            "provider_cost": round(float(ord_placed["cost"]), 2),
+            "profit": round(float(ord_placed["prof"]), 2),
+            "pending_queue": int(pending_now),
+        }
 
     def get_admin_stats(self) -> dict[str, Any]:
         today_prefix = config.now_ist().strftime("%d-%m-%Y")
