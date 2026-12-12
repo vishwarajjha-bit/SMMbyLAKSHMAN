@@ -254,6 +254,60 @@ export function AdminQueueView({
           </table>
         </div>
       </section>
+
+      {/* Log Channel Live Feed Preview */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="p-4 border-b border-slate-200">
+          <h3 className="text-sm font-semibold text-slate-900">
+            Log Channel Live Preview (Full Audit Trail)
+          </h3>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Every new user, QR session, verified UPI receipt, manual order, refund, admin change &amp; memory revive streams into your configured Telegram Log Channel.
+          </p>
+        </div>
+        <div className="p-4 bg-[#0E1621] space-y-2.5">
+          {orders.slice(0, 3).map((order) => {
+            const tag =
+              order.status === 'completed'
+                ? '#ORDER_COMPLETED'
+                : order.status === 'refunded'
+                  ? '#ORDER_REFUNDED'
+                  : '#NEW_MANUAL_ORDER';
+            return (
+              <div
+                key={`log-${order.id}`}
+                className="bg-[#182533] border border-sky-400/25 rounded-lg px-3.5 py-2.5 text-xs text-slate-200 font-mono space-y-1"
+              >
+                <div className="flex items-center justify-between gap-2 text-sky-300 font-semibold">
+                  <span>{tag} · {order.id}</span>
+                  <span className="text-slate-400 font-normal">{order.createdAt} IST</span>
+                </div>
+                <div className="text-slate-300">
+                  Customer: {order.userName} (#id{order.userId}) · Service #{order.serviceId}
+                </div>
+                <div className="text-slate-400 truncate">Link: {order.link}</div>
+                <div className="text-emerald-300 tabular-nums">
+                  Qty: {order.quantity.toLocaleString('en-IN')} · Paid: {formatInr(order.chargedAmount)} · Cost: {formatInr(order.providerCost)} · Profit: +{formatInr(order.profit)}
+                </div>
+              </div>
+            );
+          })}
+          {deposits.slice(0, 2).map((dep) => (
+            <div
+              key={`log-dep-${dep.orderId}`}
+              className="bg-[#182533] border border-emerald-400/25 rounded-lg px-3.5 py-2.5 text-xs text-slate-200 font-mono space-y-1"
+            >
+              <div className="flex items-center justify-between gap-2 text-emerald-300 font-semibold">
+                <span>#UPI_DEPOSIT_VERIFIED · {dep.orderId}</span>
+                <span className="text-slate-400 font-normal">PNG Receipt Attached</span>
+              </div>
+              <div className="text-slate-300 tabular-nums">
+                Customer: {dep.userName} (#id{dep.userId}) · Amount: +{formatInr(dep.amount)} · UTR: {dep.utr}
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
     </div>
   );
 }

@@ -63,30 +63,49 @@ test('validateOrderInput enforces URL format, min/max quantity, and wallet balan
   );
 });
 
-test('buildPythonBotFiles generates strictly read-only SMMVault sync, FamGateway SDK, colored buttons, and quoted replies', () => {
+test('buildPythonBotFiles generates 14-file enterprise bundle with read-only SMMVault sync, live UPI progress, receipts, memory revive & split-power admin', () => {
   const customConfig = {
     ...DEFAULT_BOT_CONFIG,
     marginPercent: 45,
     waitingPeriodText: '4–5 Hours',
   };
   const files = buildPythonBotFiles(customConfig);
-  assert.equal(files.length, 10);
+  assert.equal(files.length, 14);
 
   const byPath = new Map(files.map((f) => [f.path, f.content]));
   const smmSync = byPath.get('smm_sync.py') || '';
   const payment = byPath.get('payment.py') || '';
   const uiTheme = byPath.get('ui_theme.py') || '';
   const botPy = byPath.get('bot.py') || '';
+  const adminPy = byPath.get('admin_handlers.py') || '';
+  const catalogPy = byPath.get('catalog_tree.py') || '';
+  const receiptPy = byPath.get('receipt_gen.py') || '';
+  const backupPy = byPath.get('memory_backup.py') || '';
   const configPy = byPath.get('config.py') || '';
+  const reqs = byPath.get('requirements.txt') || '';
 
   // Strictly read-only: has action=services, MUST NOT execute orders with action=add
   assert.match(smmSync, /"action":\s*"services"/);
   assert.doesNotMatch(smmSync, /"action":\s*"add"/);
   assert.doesNotMatch(botPy, /"action":\s*"add"/);
+  assert.doesNotMatch(adminPy, /"action":\s*"add"/);
 
-  // Official FamGateway PyPI SDK integration
+  // Official FamGateway PyPI SDK + live progress bar + HTTPS checkout (never upi:// button URL)
   assert.match(payment, /from famgateway import FamGateway/);
-  assert.match(payment, /get_status/);
+  assert.match(payment, /poll_with_progress/);
+  assert.match(payment, /render_upi_qr_png/);
+  assert.doesNotMatch(botPy, /url=order\["upi_intent"\]/);
+  assert.match(botPy, /url=order\["checkout_url"\]/);
+
+  // Receipt PNG + PDF & Full JSON Memory Export/Revive & App-First Catalog & Split Powers
+  assert.match(receiptPy, /generate_receipt_files/);
+  assert.match(backupPy, /export_full_memory_json/);
+  assert.match(backupPy, /restore_full_memory_json/);
+  assert.match(catalogPy, /classify_service/);
+  assert.match(adminPy, /adm:pow_tog:/);
+  assert.match(reqs, /famgateway>=1\.0\.4/);
+  assert.match(reqs, /qrcode>=/);
+  assert.match(reqs, /Pillow>=/);
 
   // Telegram Bot API 9.4 colored buttons, 3D custom emoji icons, and HTML blockquotes
   assert.match(uiTheme, /icon_custom_emoji_id/);

@@ -223,7 +223,7 @@ export default function App() {
       icon: Inbox,
       meta: pendingCount > 0 ? String(pendingCount) : undefined,
     },
-    { key: 'code', label: 'Python Bot Code', icon: Code2, meta: '10 files' },
+    { key: 'code', label: 'Python Bot Code', icon: Code2, meta: '14 files' },
   ];
 
   return (
@@ -474,34 +474,34 @@ export default function App() {
                   <ol className="divide-y divide-slate-100 text-sm">
                     <li className="py-3 first:pt-0">
                       <div className="font-semibold text-slate-900">
-                        01. Read-Only SMMVault Catalog Sync
+                        01. App-First Read-Only SMMVault Catalog
                       </div>
                       <p className="text-slate-600 text-xs mt-1 leading-relaxed">
-                        Fetches services and base rates from <span className="font-mono text-slate-800">smmvault.in/api/v2</span> using <span className="font-mono text-slate-800">action=services</span> only. Zero automated order execution code exists in the bot.
+                        Syncs services from <span className="font-mono text-slate-800">smmvault.in/api/v2</span> (<span className="font-mono text-slate-800">action=services</span> only) and auto-organizes them by Social App (Telegram, Instagram, YouTube, Facebook, TikTok, WhatsApp) → Sub-Service (Members, Post Views, Reactions, Followers, Likes). Zero auto-execution code exists.
                       </p>
                     </li>
                     <li className="py-3">
                       <div className="font-semibold text-slate-900">
-                        02. Zero-Fee FamGateway Automated UPI Deposits
+                        02. Live UPI Progress Bar + Official PNG &amp; PDF Invoices
                       </div>
                       <p className="text-slate-600 text-xs mt-1 leading-relaxed">
-                        Uses the official <span className="font-mono text-slate-800">pip install famgateway</span> SDK to generate dynamic UPI QRs, mobile UPI intent links, and background 3-second polling (<span className="font-mono text-slate-800">/api/checkout-status.php</span>) that credits user wallets automatically.
+                        Generates local high-res UPI QRs via <span className="font-mono text-slate-800">famgateway</span> + <span className="font-mono text-slate-800">qrcode</span>, animates a live payment scanning progress bar beneath the QR, and sends a verified dark-navy PNG receipt + A4 PDF invoice the instant bank payment settles.
                       </p>
                     </li>
                     <li className="py-3">
                       <div className="font-semibold text-slate-900">
-                        03. {config.waitingPeriodText} Waiting Queue &amp; Manual Fulfillment
+                        03. Full Log Channel, Auto-Backup &amp; Memory Revive (.json)
                       </div>
                       <p className="text-slate-600 text-xs mt-1 leading-relaxed">
-                        When a customer orders, their wallet balance deducts immediately and they receive a quoted confirmation with a {config.waitingPeriodText} waiting period. You receive an Admin alert with Service ID, Link, Quantity, Cost, and Net Profit to fulfill manually on smmvault.in.
+                        Streams every new join, QR session, verified UPI receipt, manual order ({config.waitingPeriodText} wait), status change, promo &amp; ban to your Log Channel, plus supports 1-click full <span className="font-mono text-slate-800">.json</span> Memory Export &amp; Revive across servers.
                       </p>
                     </li>
                     <li className="py-3 last:pb-0">
                       <div className="font-semibold text-slate-900">
-                        04. Telegram Bot API 9.4 Premium UI
+                        04. Split-Power Admin Control Room &amp; Bot API 9.4 UI
                       </div>
                       <p className="text-slate-600 text-xs mt-1 leading-relaxed">
-                        Every reply uses HTML <span className="font-mono text-slate-800">&lt;blockquote&gt;</span> cards, <span className="font-mono text-slate-800">&lt;tg-emoji&gt;</span> icons, colored inline buttons (<span className="font-mono text-slate-800">primary</span>, <span className="font-mono text-slate-800">success</span>, <span className="font-mono text-slate-800">danger</span>), and 3D button icons via <span className="font-mono text-slate-800">icon_custom_emoji_id</span> — plus an in-bot <span className="font-mono text-slate-800">/getemoji</span> ID extractor.
+                        Super Owner can add/remove sub-admins with 12 granular toggle powers, manage Force-Subscribe, Promo Codes, Maintenance Mode, Targeted Broadcasts, Brand Logo, and 3D custom emojis inside colored buttons (<span className="font-mono text-slate-800">primary</span>, <span className="font-mono text-slate-800">success</span>, <span className="font-mono text-slate-800">danger</span>).
                       </p>
                     </li>
                   </ol>

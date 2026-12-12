@@ -1,0 +1,1824 @@
+import type { BotConfig, GeneratedFile } from '../types/bot';
+
+function pyStr(value: string): string {
+  return JSON.stringify(value);
+}
+
+export function buildCorePythonFiles(config: BotConfig): GeneratedFile[] {
+  const requirements = `httpx>=0.27.0
+python-dotenv>=1.0.1
+famgateway>=1.0.4
+qrcode>=7.4.2
+Pillow>=10.0.0
+`;
+
+  const envExample = `# ==========================================================
+# ${config.botName} — Enterprise SMM Reseller Bot Config
+# Copy this file to .env and add your real keys
+# ==========================================================
+
+# 1. Telegram Bot Token (from a Telegram Premium account via @BotFather)
+BOT_TOKEN="YOUR_TELEGRAM_BOT_TOKEN"
+
+# 2. Super Owner Telegram Numeric User ID (get yours from @userinfobot)
+SUPER_OWNER_ID="${config.adminTelegramId || '123456789'}"
+OWNER_USERNAME=${pyStr(config.supportUsername.replace(/^@/, ''))}
+
+# 3. SMMVault Read-Only Service Catalog Key (STRICTLY action=services ONLY;
+#    this bot NEVER auto-executes orders on SMMVault)
+SMMVAULT_API_URL="https://smmvault.in/api/v2"
+SMMVAULT_API_KEY="YOUR_SMMVAULT_READONLY_API_KEY"
+
+# 4. FamGateway Zero-Fee Automated UPI Payment Gateway API Key
+FAMGATEWAY_API_KEY="fam_YOUR_FAMGATEWAY_API_KEY"
+
+# 5. Bot Branding & Defaults (live-editable inside /admin)
+BOT_NAME=${pyStr(config.botName)}
+SUPPORT_USERNAME=${pyStr(config.supportUsername.replace(/^@/, ''))}
+DEFAULT_MARGIN_PERCENT="${config.marginPercent}"
+DEFAULT_CURRENCY_MULTIPLIER="${config.currencyMultiplier}"
+DEFAULT_WAITING_PERIOD=${pyStr(config.waitingPeriodText)}
+MIN_DEPOSIT_INR="${config.minDepositInr}"
+SECRET_ADMIN_CODE="7872"
+`;
+
+  const configPy = `"""Configuration, IST clock helpers, 3D Emoji Registry & Split Admin Powers for ${config.botName}."""
+
+from __future__ import annotations
+
+import os
+from datetime import datetime, timedelta, timezone
+from dotenv import load_dotenv
+
+load_dotenv()
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def now_ist() -> datetime:
+    return datetime.now(IST)
+
+
+def log_date_ist() -> str:
+    return now_ist().strftime("%b %d %H:%M:%S")
+
+
+def full_date_ist() -> str:
+    return now_ist().strftime("%d-%m-%Y %I:%M:%S %p IST")
+
+
+def fmt_num(val: float) -> int | float:
+    try:
+        rval = round(float(val), 2)
+        return int(rval) if rval == int(rval) else rval
+    except Exception:
+        return 0
+
+
+BOT_TOKEN: str = os.getenv("BOT_TOKEN", "").strip()
+
+_raw_owner = os.getenv("SUPER_OWNER_ID") or os.getenv("ADMIN_IDS", "${config.adminTelegramId || '123456789'}").split(",")[0]
+DEFAULT_SUPER_OWNER_ID: int = int(_raw_owner.strip()) if _raw_owner.strip().isdigit() else 123456789
+
+OWNER_USERNAME: str = os.getenv("OWNER_USERNAME", ${pyStr(config.supportUsername.replace(/^@/, ''))}).strip().lstrip("@")
+SUPPORT_USERNAME: str = os.getenv("SUPPORT_USERNAME", OWNER_USERNAME).strip().lstrip("@")
+BOT_NAME: str = os.getenv("BOT_NAME", ${pyStr(config.botName)}).strip()
+
+# Read-only SMMVault catalog sync settings (NO automated order execution)
+SMMVAULT_API_URL: str = os.getenv("SMMVAULT_API_URL", "https://smmvault.in/api/v2").strip()
+SMMVAULT_API_KEY: str = os.getenv("SMMVAULT_API_KEY", "").strip()
+
+# FamGateway automated zero-fee UPI payment gateway
+FAMGATEWAY_API_KEY: str = os.getenv("FAMGATEWAY_API_KEY", "").strip()
+
+DEFAULT_MARGIN_PERCENT: float = float(os.getenv("DEFAULT_MARGIN_PERCENT", "${config.marginPercent}"))
+DEFAULT_CURRENCY_MULTIPLIER: float = float(os.getenv("DEFAULT_CURRENCY_MULTIPLIER", "${config.currencyMultiplier}"))
+DEFAULT_WAITING_PERIOD: str = os.getenv("DEFAULT_WAITING_PERIOD", ${pyStr(config.waitingPeriodText)}).strip()
+MIN_DEPOSIT_INR: float = float(os.getenv("MIN_DEPOSIT_INR", "${config.minDepositInr}"))
+QUICK_DEPOSIT_AMOUNTS: list[int] = ${JSON.stringify(config.quickDepositAmounts)}
+SECRET_ADMIN_CODE: str = os.getenv("SECRET_ADMIN_CODE", "7872").strip()
+
+DB_PATH: str = os.getenv("DB_PATH", "smm_bot.db").strip()
+BRAND_LOGO_PATH: str = os.path.abspath(os.getenv("BRAND_LOGO_PATH", "brand_logo.png"))
+
+# Granular Split Admin Powers (Super Owner can toggle per-admin)
+ALL_ADMIN_POWERS: list[tuple[str, str]] = [
+    ("orders",          "Manual Order Queue & Fulfillment"),
+    ("catalog",         "Sync SMMVault, Margin & Waiting Time"),
+    ("service_control", "Stop / Restart Bot Services"),
+    ("wallet",          "Add / Cut Balance & Pending UPI"),
+    ("users",           "User Lookup, Ban & Export Users"),
+    ("fsub",            "Force-Subscribe Channels & Groups"),
+    ("promos",          "Promo / Gift Codes & Broadcast"),
+    ("referral",        "Referral Bonus & VIP Target"),
+    ("broadcast",       "Targeted Broadcasts"),
+    ("emojis",          "Edit 3D Custom Emojis & Intro"),
+    ("log_channel",     "Log Channel & Receipt Logo"),
+    ("backup_channel",  "Backup Channel, Auto-Backup & Revive"),
+]
+
+# Default 3D Animated Telegram Premium Custom Emoji IDs (live-editable in Admin Panel or /getemoji)
+DEFAULT_EMOJIS: dict[str, tuple[str, str]] = {
+    "crown":   (${pyStr(config.emojis.crown)}, "👑"),
+    "bolt":    (${pyStr(config.emojis.bolt)}, "⚡"),
+    "wallet":  (${pyStr(config.emojis.wallet)}, "💳"),
+    "cart":    (${pyStr(config.emojis.cart)}, "🛍️"),
+    "clock":   (${pyStr(config.emojis.clock)}, "⏳"),
+    "check":   (${pyStr(config.emojis.check)}, "✅"),
+    "cross":   (${pyStr(config.emojis.cross)}, "❌"),
+    "fire":    (${pyStr(config.emojis.fire)}, "🔥"),
+    "star":    (${pyStr(config.emojis.star)}, "⭐"),
+    "admin":   (${pyStr(config.emojis.admin)}, "🛡️"),
+    "chart":   (${pyStr(config.emojis.chart)}, "📊"),
+    "support": (${pyStr(config.emojis.support)}, "💬"),
+    "gift":    (${pyStr(config.emojis.star)}, "🎁"),
+    "backup":  (${pyStr(config.emojis.wallet)}, "💾"),
+    "alert":   (${pyStr(config.emojis.cross)}, "⚠️"),
+    "user":    (${pyStr(config.emojis.crown)}, "👤"),
+}
+`;
+
+  const uiThemePy = `"""Premium Quoted HTML cards, progress bars, numpads & Telegram Bot API 9.4 Colored Buttons with 3D Custom Emojis."""
+
+from __future__ import annotations
+
+from html import escape
+from typing import Any
+
+
+def esc_html(text: Any) -> str:
+    return escape("" if text is None else str(text))
+
+
+def tg_emoji(emojis: dict[str, tuple[str, str]], key: str) -> str:
+    emoji_id, fallback = emojis.get(key, ("", "✨"))
+    if emoji_id and emoji_id.isdigit():
+        return f'<tg-emoji emoji-id="{emoji_id}">{fallback}</tg-emoji>'
+    return fallback
+
+
+def quote(body: str, expandable: bool = False) -> str:
+    tag = "<blockquote expandable>" if expandable else "<blockquote>"
+    return f"{tag}{body}</blockquote>"
+
+
+def make_progress_bar(current: int, total: int, length: int = 10) -> tuple[str, int]:
+    tot = max(1, total)
+    ratio = min(1.0, max(0.0, current / tot))
+    filled = int(round(ratio * length))
+    if current > 0 and filled == 0:
+        filled = 1
+    if current < tot and filled == length:
+        filled = length - 1
+    bar = "▰" * filled + "▱" * (length - filled)
+    pct = min(100, int((current / tot) * 100))
+    return bar, pct
+
+
+def premium_card(
+    emojis: dict[str, tuple[str, str]],
+    icon_key: str,
+    title: str,
+    lines: list[str],
+    footer: str | None = None,
+    expandable: bool = False,
+) -> str:
+    header = f"{tg_emoji(emojis, icon_key)} <b>{esc_html(title)}</b>"
+    body = "\\n".join(lines)
+    quoted_body = quote(f"{header}\\n━━━━━━━━━━━━━━━━━━\\n{body}", expandable=expandable)
+    if footer:
+        return f"{quoted_body}\\n{quote(footer)}"
+    return quoted_body
+
+
+def btn(
+    text: str,
+    callback_data: str | None = None,
+    url: str | None = None,
+    style: str | None = None,
+    emojis: dict[str, tuple[str, str]] | None = None,
+    icon_key: str | None = None,
+) -> dict[str, Any]:
+    """Build Telegram Bot API 9.4 InlineKeyboardButton with colored style & 3D icon_custom_emoji_id."""
+    payload: dict[str, Any] = {"text": text}
+    if callback_data is not None:
+        payload["callback_data"] = callback_data
+    elif url is not None:
+        payload["url"] = url
+
+    if style in ("primary", "success", "danger"):
+        payload["style"] = style
+
+    if emojis and icon_key and icon_key in emojis:
+        emoji_id, fallback = emojis[icon_key]
+        if emoji_id and emoji_id.isdigit():
+            payload["icon_custom_emoji_id"] = emoji_id
+        else:
+            payload["text"] = f"{fallback} {text}"
+
+    return payload
+
+
+def markup(rows: list[list[dict[str, Any]]]) -> dict[str, Any]:
+    return {"inline_keyboard": rows}
+
+
+def build_numpad(
+    prefix: str,
+    emojis: dict[str, tuple[str, str]],
+    back_cb: str = "menu:home",
+    back_label: str = "Back",
+) -> dict[str, Any]:
+    rows = [
+        [btn(str(n), callback_data=f"{prefix}:{n}", style="primary") for n in (1, 2, 3)],
+        [btn(str(n), callback_data=f"{prefix}:{n}", style="primary") for n in (4, 5, 6)],
+        [btn(str(n), callback_data=f"{prefix}:{n}", style="primary") for n in (7, 8, 9)],
+        [
+            btn("Clear", callback_data=f"{prefix}:clear", style="danger", emojis=emojis, icon_key="cross"),
+            btn("0", callback_data=f"{prefix}:0", style="primary"),
+            btn("Submit", callback_data=f"{prefix}:submit", style="success", emojis=emojis, icon_key="check"),
+        ],
+        [
+            btn(back_label, callback_data=back_cb, style="primary", emojis=emojis, icon_key="bolt"),
+            btn("Home", callback_data="menu:home", style="danger", emojis=emojis, icon_key="crown"),
+        ],
+    ]
+    return markup(rows)
+`;
+
+  const telegramApiPy = `"""Async Telegram Bot API 9.4 client with Colored Buttons, 3D Emoji Fallback, Multipart Photo/PDF/JSON Upload & Download."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from typing import Any
+
+import httpx
+
+logger = logging.getLogger(__name__)
+
+TG_EMOJI_RE = re.compile(r'<tg-emoji emoji-id="[^"]+">(.*?)</tg-emoji>')
+
+
+def _strip_custom_emojis_from_markup(reply_markup: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not reply_markup or "inline_keyboard" not in reply_markup:
+        return reply_markup
+    cleaned_rows: list[list[dict[str, Any]]] = []
+    for row in reply_markup["inline_keyboard"]:
+        cleaned_row: list[dict[str, Any]] = []
+        for button in row:
+            copy_btn = dict(button)
+            copy_btn.pop("icon_custom_emoji_id", None)
+            cleaned_row.append(copy_btn)
+        cleaned_rows.append(cleaned_row)
+    return {"inline_keyboard": cleaned_rows}
+
+
+def _strip_tg_emoji_tags(text: str | None) -> str | None:
+    if not text:
+        return text
+    return TG_EMOJI_RE.sub(r"\\1", text)
+
+
+class TelegramAPI:
+    def __init__(self, token: str) -> None:
+        self.token = token
+        self.base_url = f"https://api.telegram.org/bot{token}"
+        self.file_base_url = f"https://api.telegram.org/file/bot{token}"
+        self.client = httpx.AsyncClient(timeout=httpx.Timeout(40.0, connect=10.0))
+        self._bot_username_cache: str = ""
+
+    async def close(self) -> None:
+        await self.client.aclose()
+
+    async def request(self, method: str, payload: dict[str, Any]) -> Any:
+        clean_payload = {k: v for k, v in payload.items() if v is not None}
+        response = await self.client.post(f"{self.base_url}/{method}", json=clean_payload)
+        data = response.json()
+        if data.get("ok"):
+            return data.get("result", {})
+
+        description = str(data.get("description", "Unknown Telegram API error"))
+        if any(h in description.lower() for h in ("custom_emoji", "emoji", "document_invalid", "button_icon")):
+            fallback_payload = dict(clean_payload)
+            if "text" in fallback_payload:
+                fallback_payload["text"] = _strip_tg_emoji_tags(fallback_payload["text"])
+            if "caption" in fallback_payload:
+                fallback_payload["caption"] = _strip_tg_emoji_tags(fallback_payload["caption"])
+            if "reply_markup" in fallback_payload:
+                fallback_payload["reply_markup"] = _strip_custom_emojis_from_markup(fallback_payload["reply_markup"])
+            retry = await self.client.post(f"{self.base_url}/{method}", json=fallback_payload)
+            retry_data = retry.json()
+            if retry_data.get("ok"):
+                return retry_data.get("result", {})
+            description = str(retry_data.get("description", description))
+
+        if "message is not modified" in description.lower():
+            return {}
+        raise RuntimeError(f"Telegram API {method} failed: {description}")
+
+    async def _request_multipart(
+        self,
+        method: str,
+        form_data: dict[str, Any],
+        file_field: str,
+        filename: str,
+        file_bytes: bytes,
+        mime_type: str,
+    ) -> Any:
+        def _build_fields(strip_emojis: bool) -> dict[str, str]:
+            out: dict[str, str] = {}
+            for k, v in form_data.items():
+                if v is None:
+                    continue
+                if k == "reply_markup":
+                    rm = _strip_custom_emojis_from_markup(v) if strip_emojis else v
+                    out[k] = json.dumps(rm)
+                elif k == "caption" and strip_emojis:
+                    out[k] = _strip_tg_emoji_tags(str(v)) or ""
+                else:
+                    out[k] = str(v)
+            return out
+
+        resp = await self.client.post(
+            f"{self.base_url}/{method}",
+            data=_build_fields(False),
+            files={file_field: (filename, file_bytes, mime_type)},
+        )
+        data = resp.json()
+        if data.get("ok"):
+            return data.get("result", {})
+
+        desc = str(data.get("description", "Multipart upload error"))
+        if any(h in desc.lower() for h in ("custom_emoji", "emoji", "document_invalid", "button_icon")):
+            retry = await self.client.post(
+                f"{self.base_url}/{method}",
+                data=_build_fields(True),
+                files={file_field: (filename, file_bytes, mime_type)},
+            )
+            rdata = retry.json()
+            if rdata.get("ok"):
+                return rdata.get("result", {})
+            desc = str(rdata.get("description", desc))
+        raise RuntimeError(f"Telegram API {method} failed: {desc}")
+
+    async def get_me(self) -> dict[str, Any]:
+        res = await self.request("getMe", {})
+        if isinstance(res, dict) and res.get("username"):
+            self._bot_username_cache = str(res["username"])
+        return res if isinstance(res, dict) else {}
+
+    async def get_bot_username(self) -> str:
+        if not self._bot_username_cache:
+            await self.get_me()
+        return self._bot_username_cache
+
+    async def get_updates(self, offset: int = 0, timeout: int = 25) -> list[dict[str, Any]]:
+        result = await self.request(
+            "getUpdates",
+            {"offset": offset, "timeout": timeout, "allowed_updates": ["message", "callback_query"]},
+        )
+        return result if isinstance(result, list) else []
+
+    async def get_chat(self, chat_id: int | str) -> dict[str, Any]:
+        res = await self.request("getChat", {"chat_id": chat_id})
+        return res if isinstance(res, dict) else {}
+
+    async def get_chat_member(self, chat_id: int | str, user_id: int) -> dict[str, Any]:
+        res = await self.request("getChatMember", {"chat_id": chat_id, "user_id": user_id})
+        return res if isinstance(res, dict) else {}
+
+    async def export_chat_invite_link(self, chat_id: int | str) -> str:
+        res = await self.request("exportChatInviteLink", {"chat_id": chat_id})
+        return str(res) if res else ""
+
+    async def get_user_profile_photo_id(self, user_id: int) -> str | None:
+        try:
+            res = await self.request("getUserProfilePhotos", {"user_id": user_id, "limit": 1})
+            photos = res.get("photos", []) if isinstance(res, dict) else []
+            if photos and photos[0]:
+                return str(photos[0][-1]["file_id"])
+        except Exception:
+            pass
+        return None
+
+    async def download_file_bytes(self, file_id: str) -> bytes:
+        info = await self.request("getFile", {"file_id": file_id})
+        file_path = info.get("file_path") if isinstance(info, dict) else None
+        if not file_path:
+            raise RuntimeError("Could not resolve Telegram file_path.")
+        resp = await self.client.get(f"{self.file_base_url}/{file_path}")
+        resp.raise_for_status()
+        return resp.content
+
+    async def send_message(
+        self,
+        chat_id: int | str,
+        text: str,
+        reply_markup: dict[str, Any] | None = None,
+        parse_mode: str = "HTML",
+        disable_web_page_preview: bool = True,
+    ) -> dict[str, Any]:
+        return await self.request(
+            "sendMessage",
+            {
+                "chat_id": chat_id,
+                "text": text,
+                "parse_mode": parse_mode,
+                "reply_markup": reply_markup,
+                "disable_web_page_preview": disable_web_page_preview,
+            },
+        )
+
+    async def edit_message_text(
+        self,
+        chat_id: int | str,
+        message_id: int,
+        text: str,
+        reply_markup: dict[str, Any] | None = None,
+        parse_mode: str = "HTML",
+        disable_web_page_preview: bool = True,
+    ) -> dict[str, Any]:
+        try:
+            return await self.request(
+                "editMessageText",
+                {
+                    "chat_id": chat_id,
+                    "message_id": message_id,
+                    "text": text,
+                    "parse_mode": parse_mode,
+                    "reply_markup": reply_markup,
+                    "disable_web_page_preview": disable_web_page_preview,
+                },
+            )
+        except RuntimeError as exc:
+            if "there is no text in the message to edit" in str(exc).lower() or "message to edit not found" in str(exc).lower():
+                await self.delete_message(chat_id, message_id)
+                return await self.send_message(
+                    chat_id,
+                    text,
+                    reply_markup=reply_markup,
+                    parse_mode=parse_mode,
+                    disable_web_page_preview=disable_web_page_preview,
+                )
+            raise
+
+    async def send_photo(
+        self,
+        chat_id: int | str,
+        photo: str,
+        caption: str,
+        reply_markup: dict[str, Any] | None = None,
+        parse_mode: str = "HTML",
+    ) -> dict[str, Any]:
+        return await self.request(
+            "sendPhoto",
+            {"chat_id": chat_id, "photo": photo, "caption": caption, "parse_mode": parse_mode, "reply_markup": reply_markup},
+        )
+
+    async def send_photo_bytes(
+        self,
+        chat_id: int | str,
+        photo_bytes: bytes,
+        filename: str,
+        caption: str,
+        reply_markup: dict[str, Any] | None = None,
+        parse_mode: str = "HTML",
+    ) -> dict[str, Any]:
+        return await self._request_multipart(
+            "sendPhoto",
+            {"chat_id": chat_id, "caption": caption, "parse_mode": parse_mode, "reply_markup": reply_markup},
+            "photo",
+            filename,
+            photo_bytes,
+            "image/png",
+        )
+
+    async def send_document_bytes(
+        self,
+        chat_id: int | str,
+        doc_bytes: bytes,
+        filename: str,
+        caption: str = "",
+        reply_markup: dict[str, Any] | None = None,
+        parse_mode: str = "HTML",
+        mime_type: str = "application/octet-stream",
+    ) -> dict[str, Any]:
+        return await self._request_multipart(
+            "sendDocument",
+            {"chat_id": chat_id, "caption": caption or None, "parse_mode": parse_mode if caption else None, "reply_markup": reply_markup},
+            "document",
+            filename,
+            doc_bytes,
+            mime_type,
+        )
+
+    async def send_sticker(self, chat_id: int | str, sticker: str) -> dict[str, Any]:
+        return await self.request("sendSticker", {"chat_id": chat_id, "sticker": sticker})
+
+    async def delete_message(self, chat_id: int | str, message_id: int) -> None:
+        try:
+            await self.request("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
+        except Exception:
+            pass
+
+    async def answer_callback(self, callback_query_id: str, text: str | None = None, show_alert: bool = False) -> None:
+        try:
+            await self.request(
+                "answerCallbackQuery",
+                {"callback_query_id": callback_query_id, "text": text, "show_alert": show_alert},
+            )
+        except Exception:
+            pass
+`;
+
+  const catalogTreePy = `"""App-First 2-Level Service Classifier: Social App -> Sub-Service Type -> Synced SMMVault Packages."""
+
+from __future__ import annotations
+
+from typing import Any
+
+# Ordered Social Apps with display label, emoji key, and keyword matchers
+APP_CATALOG: list[tuple[str, str, str, tuple[str, ...]]] = [
+    ("telegram",  "Telegram",   "bolt",    ("telegram", "tg ")),
+    ("instagram", "Instagram",  "fire",    ("instagram", "insta", "ig ", "reel")),
+    ("youtube",   "YouTube",    "star",    ("youtube", "yt ", "shorts")),
+    ("facebook",  "Facebook",   "cart",    ("facebook", "fb ")),
+    ("tiktok",    "TikTok",     "fire",    ("tiktok", "tik tok")),
+    ("whatsapp",  "WhatsApp",   "support", ("whatsapp", "wa ")),
+    ("twitter",   "Twitter / X","bolt",    ("twitter", "tweet", "x.com", "(x)")),
+    ("snapchat",  "Snapchat",   "star",    ("snapchat", "snap")),
+    ("other",     "More Apps",  "crown",   ()),
+]
+
+# Sub-service types per App (ordered cleanly so buttons appear in logical order)
+SUBSERVICE_RULES: dict[str, list[tuple[str, str, tuple[str, ...]]]] = {
+    "telegram": [
+        ("members",    "Members & Subscribers", ("member", "subscriber", "channel", "group")),
+        ("views",      "Post Views",            ("view", "impression", "auto view")),
+        ("reactions",  "Post Reactions",        ("reaction", "emoji", "like")),
+        ("story",      "Story Views & Likes",   ("story",)),
+        ("bot_start",  "Bot Start & Activity",  ("bot", "start", "referral", "mini app")),
+        ("comments",   "Comments & Poll Votes", ("comment", "vote", "poll")),
+        ("shares",     "Shares & Boosts",       ("share", "boost", "forward")),
+    ],
+    "instagram": [
+        ("followers",  "Followers",             ("follower", "follow")),
+        ("likes",      "Likes",                 ("like",)),
+        ("reel_views", "Reel & Video Views",    ("reel", "view", "igtv", "impression", "reach")),
+        ("story",      "Story Views & Poll",    ("story",)),
+        ("comments",   "Comments",              ("comment",)),
+        ("shares",     "Shares, Saves & Repost",("share", "save", "repost")),
+    ],
+    "youtube": [
+        ("subscribers","Subscribers",           ("subscriber", "sub")),
+        ("views",      "Video & Shorts Views",  ("view", "short", "pmv")),
+        ("likes",      "Likes",                 ("like",)),
+        ("watchtime",  "Watchtime Hours",       ("watch", "hour", "monetiz")),
+        ("live",       "Live Stream Views",     ("live", "concurrent")),
+        ("comments",   "Comments & Shares",     ("comment", "share")),
+    ],
+    "facebook": [
+        ("followers",  "Profile & Page Followers", ("follower", "follow")),
+        ("page_likes", "Page & Post Likes",     ("like",)),
+        ("views",      "Video & Reel Views",    ("view", "watch", "live")),
+        ("reactions",  "Post Reactions",        ("reaction", "emoji")),
+        ("groups",     "Group Members",         ("group", "member")),
+        ("shares",     "Shares & Comments",     ("share", "comment")),
+    ],
+    "tiktok": [
+        ("views",      "Video Views",           ("view", "monetiz")),
+        ("likes",      "Likes",                 ("like",)),
+        ("followers",  "Followers",             ("follower", "follow")),
+        ("live",       "Live Views & Likes",    ("live",)),
+        ("engagement", "Comments, Saves & Share", ("comment", "save", "share")),
+    ],
+    "whatsapp": [
+        ("members",    "Channel Members",       ("member", "follower", "subscriber")),
+        ("reactions",  "Post Reactions",        ("reaction", "emoji")),
+    ],
+    "twitter": [
+        ("followers",  "Followers",             ("follower",)),
+        ("views",      "Tweet Views & Reach",   ("view", "impression")),
+        ("likes",      "Likes & Retweets",      ("like", "retweet", "repost", "comment")),
+    ],
+    "snapchat": [
+        ("followers",  "Followers & Spotlight", ("follower", "sub", "spotlight")),
+        ("views",      "Story Views & Likes",   ("view", "story", "like")),
+    ],
+}
+
+
+def classify_service(category: str, name: str) -> tuple[str, str]:
+    """Return (app_key, sub_key) for any SMMVault service."""
+    blob = f"{category} {name}".lower()
+    app_key = "other"
+    for key, _label, _icon, keywords in APP_CATALOG:
+        if key == "other":
+            continue
+        if any(kw in blob for kw in keywords):
+            app_key = key
+            break
+
+    rules = SUBSERVICE_RULES.get(app_key, [])
+    for sub_key, _sub_label, sub_kws in rules:
+        if any(kw in blob for kw in sub_kws):
+            return app_key, sub_key
+
+    return app_key, "general"
+
+
+def get_app_meta(app_key: str) -> tuple[str, str]:
+    for k, label, icon, _ in APP_CATALOG:
+        if k == app_key:
+            return label, icon
+    return "More Apps", "crown"
+
+
+def get_subservice_label(app_key: str, sub_key: str) -> str:
+    if sub_key == "general":
+        return "Other Services"
+    for k, label, _ in SUBSERVICE_RULES.get(app_key, []):
+        if k == sub_key:
+            return label
+    return sub_key.replace("_", " ").title()
+
+
+def ordered_app_keys() -> list[str]:
+    return [k for k, _, _, _ in APP_CATALOG]
+
+
+def ordered_sub_keys(app_key: str) -> list[str]:
+    return [k for k, _, _ in SUBSERVICE_RULES.get(app_key, [])] + ["general"]
+`;
+
+  const databasePy = `"""SQLite WAL database: Users, Split-Power Admins, F-Sub, Promos, FamGateway Deposits, Services Tree, Orders & Settings."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from typing import Any
+
+import config
+from catalog_tree import classify_service
+
+
+class Database:
+    def __init__(self, path: str = config.DB_PATH) -> None:
+        self.conn = sqlite3.connect(path, check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA journal_mode=WAL;")
+        self.conn.execute("PRAGMA synchronous=NORMAL;")
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        cur = self.conn.cursor()
+        cur.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS users (
+                user_id INTEGER PRIMARY KEY,
+                username TEXT DEFAULT '',
+                full_name TEXT DEFAULT '',
+                balance REAL DEFAULT 0.0,
+                total_paid_inr REAL DEFAULT 0.0,
+                total_spent REAL DEFAULT 0.0,
+                orders_count INTEGER DEFAULT 0,
+                referrals INTEGER DEFAULT 0,
+                referred_by INTEGER DEFAULT NULL,
+                verified INTEGER DEFAULT 0,
+                ref_rewarded INTEGER DEFAULT 0,
+                banned INTEGER DEFAULT 0,
+                seen_intro INTEGER DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS admins (
+                user_id INTEGER PRIMARY KEY,
+                powers TEXT DEFAULT '[]',
+                added_by INTEGER DEFAULT 0,
+                added_at TEXT DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS fsub_targets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                target_type TEXT NOT NULL,
+                visibility TEXT NOT NULL,
+                title TEXT NOT NULL,
+                chat_identifier TEXT NOT NULL,
+                invite_url TEXT NOT NULL,
+                added_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS promo_codes (
+                code TEXT PRIMARY KEY,
+                amount REAL NOT NULL,
+                max_uses INTEGER NOT NULL,
+                current_uses INTEGER DEFAULT 0,
+                created_by INTEGER DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS promo_claims (
+                code TEXT NOT NULL,
+                user_id INTEGER NOT NULL,
+                claimed_at TEXT NOT NULL,
+                PRIMARY KEY (code, user_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS services_cache (
+                service_id INTEGER PRIMARY KEY,
+                app_key TEXT NOT NULL DEFAULT 'other',
+                sub_key TEXT NOT NULL DEFAULT 'general',
+                category TEXT NOT NULL,
+                name TEXT NOT NULL,
+                provider_rate REAL NOT NULL,
+                min_qty INTEGER NOT NULL,
+                max_qty INTEGER NOT NULL,
+                refill INTEGER DEFAULT 0,
+                description TEXT DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS deposits (
+                order_id TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                amount REAL NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                utr TEXT DEFAULT '',
+                sender_name TEXT DEFAULT '',
+                chat_id INTEGER DEFAULT 0,
+                qr_msg_id INTEGER DEFAULT 0,
+                status_msg_id INTEGER DEFAULT 0,
+                created_at TEXT NOT NULL,
+                paid_at TEXT DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS orders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_code TEXT UNIQUE NOT NULL,
+                user_id INTEGER NOT NULL,
+                service_id INTEGER NOT NULL,
+                service_name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                link TEXT NOT NULL,
+                quantity INTEGER NOT NULL,
+                provider_cost REAL NOT NULL,
+                charged_amount REAL NOT NULL,
+                profit REAL NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                waiting_period TEXT NOT NULL,
+                admin_note TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """
+        )
+
+        # Safe column migrations for upgrades from v1 databases
+        migrations = [
+            "ALTER TABLE users ADD COLUMN total_paid_inr REAL DEFAULT 0.0",
+            "ALTER TABLE users ADD COLUMN orders_count INTEGER DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN referrals INTEGER DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN referred_by INTEGER DEFAULT NULL",
+            "ALTER TABLE users ADD COLUMN verified INTEGER DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN ref_rewarded INTEGER DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN banned INTEGER DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN seen_intro INTEGER DEFAULT 0",
+            "ALTER TABLE services_cache ADD COLUMN app_key TEXT NOT NULL DEFAULT 'other'",
+            "ALTER TABLE services_cache ADD COLUMN sub_key TEXT NOT NULL DEFAULT 'general'",
+            "ALTER TABLE deposits ADD COLUMN chat_id INTEGER DEFAULT 0",
+            "ALTER TABLE deposits ADD COLUMN qr_msg_id INTEGER DEFAULT 0",
+            "ALTER TABLE deposits ADD COLUMN status_msg_id INTEGER DEFAULT 0",
+        ]
+        for sql in migrations:
+            try:
+                cur.execute(sql)
+            except Exception:
+                pass
+
+        defaults = {
+            "super_owner_id": str(config.DEFAULT_SUPER_OWNER_ID),
+            "owner_username": config.OWNER_USERNAME,
+            "service_stopped": "0",
+            "margin_percent": str(config.DEFAULT_MARGIN_PERCENT),
+            "currency_multiplier": str(config.DEFAULT_CURRENCY_MULTIPLIER),
+            "waiting_period": config.DEFAULT_WAITING_PERIOD,
+            "welcome_bonus": "0.0",
+            "bonus_enabled": "0",
+            "referral_enabled": "1",
+            "ref_bonus": "5.0",
+            "vip_ref_target": "10",
+            "log_channel_id": "0",
+            "log_channel_title": "Not Configured",
+            "backup_channel_id": "0",
+            "backup_channel_title": "Not Configured",
+            "auto_backup_mins": "0",
+            "brand_logo_enabled": "1",
+            "start_intro_enabled": "1",
+            "start_intro_emoji": "",
+            "start_intro_sticker_id": "",
+            "emojis_json": json.dumps({k: list(v) for k, v in config.DEFAULT_EMOJIS.items()}),
+        }
+        for key, value in defaults.items():
+            cur.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (key, value))
+
+        all_p = json.dumps([p[0] for p in config.ALL_ADMIN_POWERS])
+        cur.execute(
+            "INSERT OR IGNORE INTO admins (user_id, powers, added_by, added_at) VALUES (?, ?, ?, ?)",
+            (config.DEFAULT_SUPER_OWNER_ID, all_p, config.DEFAULT_SUPER_OWNER_ID, config.full_date_ist()),
+        )
+        self.conn.commit()
+
+    # ---------- Settings ----------
+    def get_setting(self, key: str, default: str = "") -> str:
+        row = self.conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return str(row["value"]) if row else default
+
+    def get_int(self, key: str, default: int = 0) -> int:
+        try:
+            return int(float(self.get_setting(key, str(default))))
+        except Exception:
+            return default
+
+    def get_float(self, key: str, default: float = 0.0) -> float:
+        try:
+            return float(self.get_setting(key, str(default)))
+        except Exception:
+            return default
+
+    def set_setting(self, key: str, value: Any) -> None:
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, str(value)),
+        )
+        self.conn.commit()
+
+    def get_super_owner_id(self) -> int:
+        return self.get_int("super_owner_id", config.DEFAULT_SUPER_OWNER_ID)
+
+    def get_owner_username(self) -> str:
+        return self.get_setting("owner_username", config.OWNER_USERNAME) or config.OWNER_USERNAME
+
+    def is_service_stopped(self) -> bool:
+        return self.get_int("service_stopped", 0) == 1
+
+    def get_margin_percent(self) -> float:
+        return max(0.0, self.get_float("margin_percent", config.DEFAULT_MARGIN_PERCENT))
+
+    def get_currency_multiplier(self) -> float:
+        return max(0.01, self.get_float("currency_multiplier", config.DEFAULT_CURRENCY_MULTIPLIER))
+
+    def get_waiting_period(self) -> str:
+        return self.get_setting("waiting_period", config.DEFAULT_WAITING_PERIOD)
+
+    def get_emojis(self) -> dict[str, tuple[str, str]]:
+        raw = self.get_setting("emojis_json", "{}")
+        result = dict(config.DEFAULT_EMOJIS)
+        try:
+            parsed = json.loads(raw)
+            for key, val in parsed.items():
+                if isinstance(val, list) and len(val) == 2:
+                    result[key] = (str(val[0]), str(val[1]))
+        except Exception:
+            pass
+        return result
+
+    def set_emoji_id(self, slot: str, emoji_id: str, fallback: str | None = None) -> None:
+        emojis = self.get_emojis()
+        _, cur_fb = emojis.get(slot, ("", "✨"))
+        emojis[slot] = (emoji_id, fallback or cur_fb)
+        self.set_setting("emojis_json", json.dumps({k: list(v) for k, v in emojis.items()}))
+
+    # ---------- Admins & Split Powers ----------
+    def is_super_owner(self, user_id: int) -> bool:
+        return user_id == self.get_super_owner_id()
+
+    def is_admin(self, user_id: int) -> bool:
+        if self.is_super_owner(user_id):
+            return True
+        row = self.conn.execute("SELECT 1 FROM admins WHERE user_id = ?", (user_id,)).fetchone()
+        return row is not None
+
+    def get_admin_powers(self, user_id: int) -> list[str]:
+        if self.is_super_owner(user_id):
+            return [p[0] for p in config.ALL_ADMIN_POWERS]
+        row = self.conn.execute("SELECT powers FROM admins WHERE user_id = ?", (user_id,)).fetchone()
+        if not row:
+            return []
+        try:
+            return list(json.loads(row["powers"] or "[]"))
+        except Exception:
+            return []
+
+    def has_power(self, user_id: int, power_key: str) -> bool:
+        if self.is_super_owner(user_id):
+            return True
+        powers = self.get_admin_powers(user_id)
+        return power_key in powers or "all" in powers
+
+    def list_admins(self) -> list[dict[str, Any]]:
+        return [dict(r) for r in self.conn.execute("SELECT * FROM admins ORDER BY rowid ASC").fetchall()]
+
+    def list_admin_ids(self, required_power: str | None = None) -> list[int]:
+        ids = {self.get_super_owner_id()}
+        for row in self.list_admins():
+            uid = int(row["user_id"])
+            if required_power is None or self.has_power(uid, required_power):
+                ids.add(uid)
+        return list(ids)
+
+    def upsert_admin(self, user_id: int, powers: list[str], added_by: int) -> None:
+        self.conn.execute(
+            "INSERT INTO admins (user_id, powers, added_by, added_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET powers = excluded.powers",
+            (user_id, json.dumps(powers), added_by, config.full_date_ist()),
+        )
+        self.conn.commit()
+
+    def remove_admin(self, user_id: int) -> None:
+        if self.is_super_owner(user_id):
+            return
+        self.conn.execute("DELETE FROM admins WHERE user_id = ?", (user_id,))
+        self.conn.commit()
+
+    # ---------- Users & Wallets ----------
+    def upsert_user(self, user_id: int, username: str, full_name: str, referred_by: int | None = None) -> tuple[dict[str, Any], bool]:
+        existing = self.conn.execute("SELECT user_id FROM users WHERE user_id = ?", (user_id,)).fetchone()
+        is_new = existing is None
+        if is_new:
+            self.conn.execute(
+                """
+                INSERT INTO users (user_id, username, full_name, referred_by, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (user_id, username or "", full_name or "User", referred_by, config.full_date_ist()),
+            )
+        else:
+            self.conn.execute(
+                "UPDATE users SET username = ?, full_name = ? WHERE user_id = ?",
+                (username or "", full_name or "User", user_id),
+            )
+        self.conn.commit()
+        return self.get_user(user_id), is_new
+
+    def get_user(self, user_id: int) -> dict[str, Any]:
+        row = self.conn.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
+        if row:
+            return dict(row)
+        return {
+            "user_id": user_id,
+            "username": "",
+            "full_name": "User",
+            "balance": 0.0,
+            "total_paid_inr": 0.0,
+            "total_spent": 0.0,
+            "orders_count": 0,
+            "referrals": 0,
+            "referred_by": None,
+            "verified": 0,
+            "ref_rewarded": 0,
+            "banned": 0,
+            "seen_intro": 0,
+            "created_at": "",
+        }
+
+    def find_user_by_query(self, query: str) -> dict[str, Any] | None:
+        clean = (query or "").strip().lstrip("@")
+        if not clean:
+            return None
+        if clean.isdigit():
+            row = self.conn.execute("SELECT * FROM users WHERE user_id = ?", (int(clean),)).fetchone()
+            return dict(row) if row else None
+        row = self.conn.execute("SELECT * FROM users WHERE LOWER(username) = LOWER(?)", (clean,)).fetchone()
+        return dict(row) if row else None
+
+    def list_all_users(self) -> list[dict[str, Any]]:
+        return [dict(r) for r in self.conn.execute("SELECT * FROM users ORDER BY total_paid_inr DESC, balance DESC").fetchall()]
+
+    def list_all_user_ids(self) -> list[int]:
+        return [int(r["user_id"]) for r in self.conn.execute("SELECT user_id FROM users").fetchall()]
+
+    def adjust_balance(self, user_id: int, delta: float) -> float:
+        self.conn.execute(
+            "UPDATE users SET balance = MAX(0.0, ROUND(balance + ?, 2)) WHERE user_id = ?",
+            (delta, user_id),
+        )
+        self.conn.commit()
+        return float(self.get_user(user_id)["balance"])
+
+    def toggle_ban(self, user_id: int) -> int:
+        u = self.get_user(user_id)
+        new_val = 0 if int(u.get("banned", 0)) == 1 else 1
+        self.conn.execute("UPDATE users SET banned = ? WHERE user_id = ?", (new_val, user_id))
+        self.conn.commit()
+        return new_val
+
+    def mark_user_verified_and_welcome(self, user_id: int) -> tuple[bool, float]:
+        u = self.get_user(user_id)
+        if int(u.get("verified", 0)) == 1:
+            return False, 0.0
+        give = self.get_int("bonus_enabled", 0) == 1 and int(u.get("orders_count", 0)) == 0 and float(u.get("balance", 0)) == 0.0
+        bonus = self.get_float("welcome_bonus", 0.0) if give else 0.0
+        self.conn.execute("UPDATE users SET verified = 1, balance = ROUND(balance + ?, 2) WHERE user_id = ?", (bonus, user_id))
+        self.conn.commit()
+        return True, bonus
+
+    def grant_referral_if_eligible(self, user_id: int) -> dict[str, Any] | None:
+        if self.get_int("referral_enabled", 1) != 1:
+            return None
+        u = self.get_user(user_id)
+        ref_id = u.get("referred_by")
+        if not ref_id or int(ref_id) == user_id or int(u.get("ref_rewarded", 0)) == 1:
+            return None
+        bonus = self.get_float("ref_bonus", 5.0)
+        self.conn.execute("UPDATE users SET ref_rewarded = 1 WHERE user_id = ?", (user_id,))
+        self.conn.execute(
+            "UPDATE users SET balance = ROUND(balance + ?, 2), referrals = referrals + 1 WHERE user_id = ?",
+            (bonus, int(ref_id)),
+        )
+        self.conn.commit()
+        ref_u = self.get_user(int(ref_id))
+        return {"referrer_id": int(ref_id), "bonus": bonus, "referrals": int(ref_u["referrals"]), "new_balance": float(ref_u["balance"])}
+
+    def top_referrers(self, limit: int = 10) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT user_id, username, full_name, referrals FROM users WHERE referrals > 0 ORDER BY referrals DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    # ---------- F-Sub Targets ----------
+    def list_fsub_targets(self) -> list[dict[str, Any]]:
+        return [dict(r) for r in self.conn.execute("SELECT * FROM fsub_targets ORDER BY id ASC").fetchall()]
+
+    def add_fsub_target(self, target_type: str, visibility: str, title: str, chat_ident: str, invite_url: str) -> None:
+        self.conn.execute(
+            "INSERT INTO fsub_targets (target_type, visibility, title, chat_identifier, invite_url, added_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (target_type, visibility, title, chat_ident, invite_url, config.full_date_ist()),
+        )
+        self.conn.commit()
+
+    def remove_fsub_target(self, target_id: int) -> None:
+        self.conn.execute("DELETE FROM fsub_targets WHERE id = ?", (target_id,))
+        self.conn.commit()
+
+    # ---------- Promo / Gift Codes ----------
+    def create_promo(self, code: str, amount: float, max_uses: int, created_by: int) -> None:
+        self.conn.execute(
+            "REPLACE INTO promo_codes (code, amount, max_uses, current_uses, created_by, created_at) VALUES (?, ?, ?, 0, ?, ?)",
+            (code.upper(), round(amount, 2), max(1, max_uses), created_by, config.full_date_ist()),
+        )
+        self.conn.commit()
+
+    def list_promos(self, limit: int = 15) -> list[dict[str, Any]]:
+        return [dict(r) for r in self.conn.execute("SELECT * FROM promo_codes ORDER BY rowid DESC LIMIT ?", (limit,)).fetchall()]
+
+    def get_promo(self, code: str) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT * FROM promo_codes WHERE code = ?", (code.upper(),)).fetchone()
+        return dict(row) if row else None
+
+    def delete_promo(self, code: str) -> None:
+        self.conn.execute("DELETE FROM promo_codes WHERE code = ?", (code.upper(),))
+        self.conn.execute("DELETE FROM promo_claims WHERE code = ?", (code.upper(),))
+        self.conn.commit()
+
+    def claim_promo(self, code: str, user_id: int) -> tuple[bool, str, float]:
+        clean = (code or "").strip().upper()
+        promo = self.get_promo(clean)
+        if not promo or int(promo["current_uses"]) >= int(promo["max_uses"]):
+            return False, "Invalid or expired promo code.", 0.0
+        already = self.conn.execute(
+            "SELECT 1 FROM promo_claims WHERE code = ? AND user_id = ?", (clean, user_id)
+        ).fetchone()
+        if already:
+            return False, "You have already claimed this code.", 0.0
+        amt = float(promo["amount"])
+        self.conn.execute(
+            "INSERT INTO promo_claims (code, user_id, claimed_at) VALUES (?, ?, ?)",
+            (clean, user_id, config.full_date_ist()),
+        )
+        self.conn.execute("UPDATE promo_codes SET current_uses = current_uses + 1 WHERE code = ?", (clean,))
+        self.conn.execute("UPDATE users SET balance = ROUND(balance + ?, 2) WHERE user_id = ?", (amt, user_id))
+        self.conn.commit()
+        return True, clean, amt
+
+    # ---------- Services Cache (Read-Only + App/Sub-Service Tree) ----------
+    def replace_services(self, items: list[dict[str, Any]]) -> int:
+        now = config.full_date_ist()
+        cur = self.conn.cursor()
+        cur.execute("DELETE FROM services_cache")
+        count = 0
+        for item in items:
+            try:
+                cat = str(item.get("category", "General")).strip()
+                name = str(item.get("name", "Service")).strip()
+                app_key, sub_key = classify_service(cat, name)
+                cur.execute(
+                    """
+                    INSERT OR REPLACE INTO services_cache
+                    (service_id, app_key, sub_key, category, name, provider_rate, min_qty, max_qty, refill, description, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        int(item["service"]),
+                        app_key,
+                        sub_key,
+                        cat,
+                        name,
+                        float(item.get("rate", 0)),
+                        int(item.get("min", 10)),
+                        int(item.get("max", 100000)),
+                        1 if item.get("refill") else 0,
+                        str(item.get("description", "")).strip(),
+                        now,
+                    ),
+                )
+                count += 1
+            except Exception:
+                continue
+        self.conn.commit()
+        return count
+
+    def get_app_counts(self) -> dict[str, int]:
+        rows = self.conn.execute("SELECT app_key, COUNT(*) AS c FROM services_cache GROUP BY app_key").fetchall()
+        return {str(r["app_key"]): int(r["c"]) for r in rows}
+
+    def get_subservice_counts(self, app_key: str) -> dict[str, int]:
+        rows = self.conn.execute(
+            "SELECT sub_key, COUNT(*) AS c FROM services_cache WHERE app_key = ? GROUP BY sub_key",
+            (app_key,),
+        ).fetchall()
+        return {str(r["sub_key"]): int(r["c"]) for r in rows}
+
+    def list_services_by_app_sub(self, app_key: str, sub_key: str) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM services_cache WHERE app_key = ? AND sub_key = ? ORDER BY provider_rate ASC",
+            (app_key, sub_key),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def search_services(self, query: str, limit: int = 12) -> list[dict[str, Any]]:
+        q = f"%{query.strip()}%"
+        rows = self.conn.execute(
+            """
+            SELECT * FROM services_cache
+            WHERE name LIKE ? OR category LIKE ? OR CAST(service_id AS TEXT) = ?
+            ORDER BY provider_rate ASC
+            LIMIT ?
+            """,
+            (q, q, query.strip(), limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_service(self, service_id: int) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT * FROM services_cache WHERE service_id = ?", (service_id,)).fetchone()
+        return dict(row) if row else None
+
+    def count_services(self) -> int:
+        row = self.conn.execute("SELECT COUNT(*) AS c FROM services_cache").fetchone()
+        return int(row["c"]) if row else 0
+
+    # ---------- FamGateway Deposits ----------
+    def create_deposit(
+        self,
+        order_id: str,
+        user_id: int,
+        amount: float,
+        chat_id: int = 0,
+        qr_msg_id: int = 0,
+        status_msg_id: int = 0,
+    ) -> None:
+        self.conn.execute(
+            """
+            INSERT OR REPLACE INTO deposits
+            (order_id, user_id, amount, status, chat_id, qr_msg_id, status_msg_id, created_at)
+            VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)
+            """,
+            (order_id, user_id, round(amount, 2), chat_id, qr_msg_id, status_msg_id, config.full_date_ist()),
+        )
+        self.conn.commit()
+
+    def get_deposit(self, order_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT * FROM deposits WHERE order_id = ?", (order_id,)).fetchone()
+        return dict(row) if row else None
+
+    def list_pending_deposits(self, limit: int = 10) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM deposits WHERE status = 'pending' ORDER BY rowid DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def list_user_deposits(self, user_id: int, limit: int = 8) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM deposits WHERE user_id = ? ORDER BY rowid DESC LIMIT ?", (user_id, limit)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def mark_deposit_paid(self, order_id: str, utr: str, sender_name: str) -> dict[str, Any] | None:
+        cur = self.conn.cursor()
+        row = cur.execute("SELECT * FROM deposits WHERE order_id = ? AND status = 'pending'", (order_id,)).fetchone()
+        if not row:
+            return None
+        amount = float(row["amount"])
+        user_id = int(row["user_id"])
+        cur.execute(
+            "UPDATE deposits SET status = 'success', utr = ?, sender_name = ?, paid_at = ? WHERE order_id = ? AND status = 'pending'",
+            (utr or "", sender_name or "", config.full_date_ist(), order_id),
+        )
+        if cur.rowcount == 0:
+            self.conn.rollback()
+            return None
+        cur.execute(
+            "UPDATE users SET balance = ROUND(balance + ?, 2), total_paid_inr = ROUND(total_paid_inr + ?, 2) WHERE user_id = ?",
+            (amount, amount, user_id),
+        )
+        self.conn.commit()
+        user = self.get_user(user_id)
+        return {
+            "order_id": order_id,
+            "user_id": user_id,
+            "user_name": user["full_name"] or user["username"] or "User",
+            "amount": amount,
+            "utr": utr,
+            "sender_name": sender_name,
+            "new_balance": float(user["balance"]),
+            "chat_id": int(row["chat_id"] or user_id),
+            "qr_msg_id": int(row["qr_msg_id"] or 0),
+            "status_msg_id": int(row["status_msg_id"] or 0),
+        }
+
+    def mark_deposit_status(self, order_id: str, status: str) -> None:
+        self.conn.execute("UPDATE deposits SET status = ? WHERE order_id = ? AND status = 'pending'", (status, order_id))
+        self.conn.commit()
+
+    # ---------- Manual Fulfillment Orders (NO SMM API Execution) ----------
+    def create_manual_order(
+        self,
+        user_id: int,
+        service: dict[str, Any],
+        link: str,
+        quantity: int,
+        provider_cost: float,
+        charged_amount: float,
+        waiting_period: str,
+    ) -> dict[str, Any] | None:
+        cur = self.conn.cursor()
+        user = cur.execute("SELECT balance FROM users WHERE user_id = ?", (user_id,)).fetchone()
+        if not user or float(user["balance"]) < charged_amount:
+            return None
+
+        now = config.full_date_ist()
+        profit = round(charged_amount - provider_cost, 2)
+        cur.execute(
+            "UPDATE users SET balance = ROUND(balance - ?, 2), total_spent = ROUND(total_spent + ?, 2), orders_count = orders_count + 1 WHERE user_id = ?",
+            (charged_amount, charged_amount, user_id),
+        )
+        temp_code = f"TMP-{user_id}-{int(config.now_ist().timestamp())}"
+        cur.execute(
+            """
+            INSERT INTO orders
+            (order_code, user_id, service_id, service_name, category, link, quantity,
+             provider_cost, charged_amount, profit, status, waiting_period, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+            """,
+            (
+                temp_code,
+                user_id,
+                int(service["service_id"]),
+                str(service["name"]),
+                str(service["category"]),
+                link,
+                quantity,
+                round(provider_cost, 2),
+                round(charged_amount, 2),
+                profit,
+                waiting_period,
+                now,
+                now,
+            ),
+        )
+        order_pk = int(cur.lastrowid or 1)
+        order_code = f"SV{10000 + order_pk}"
+        cur.execute("UPDATE orders SET order_code = ? WHERE id = ?", (order_code, order_pk))
+        self.conn.commit()
+        return self.get_order_by_code(order_code)
+
+    def get_order_by_code(self, order_code: str) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT * FROM orders WHERE order_code = ?", (order_code,)).fetchone()
+        return dict(row) if row else None
+
+    def list_user_orders(self, user_id: int, limit: int = 8) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT ?", (user_id, limit)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def list_pending_orders(self, limit: int = 12) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM orders WHERE status IN ('pending', 'processing') ORDER BY id ASC LIMIT ?", (limit,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_order_status(self, order_code: str, new_status: str) -> dict[str, Any] | None:
+        order = self.get_order_by_code(order_code)
+        if not order or order["status"] in ("completed", "refunded"):
+            return order
+        cur = self.conn.cursor()
+        cur.execute(
+            "UPDATE orders SET status = ?, updated_at = ? WHERE order_code = ?",
+            (new_status, config.full_date_ist(), order_code),
+        )
+        if new_status == "refunded":
+            cur.execute(
+                "UPDATE users SET balance = ROUND(balance + ?, 2) WHERE user_id = ?",
+                (float(order["charged_amount"]), int(order["user_id"])),
+            )
+        self.conn.commit()
+        return self.get_order_by_code(order_code)
+
+    def get_admin_stats(self) -> dict[str, Any]:
+        today_prefix = config.now_ist().strftime("%d-%m-%Y")
+        users_count = self.conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
+        banned_count = self.conn.execute("SELECT COUNT(*) AS c FROM users WHERE banned = 1").fetchone()["c"]
+        pending_orders = self.conn.execute("SELECT COUNT(*) AS c FROM orders WHERE status IN ('pending', 'processing')").fetchone()["c"]
+        pending_upi = self.conn.execute("SELECT COUNT(*) AS c FROM deposits WHERE status = 'pending'").fetchone()["c"]
+        completed = self.conn.execute(
+            "SELECT COUNT(*) AS c, COALESCE(SUM(charged_amount), 0) AS rev, COALESCE(SUM(profit), 0) AS prof FROM orders WHERE status = 'completed'"
+        ).fetchone()
+        today_orders = self.conn.execute("SELECT COUNT(*) AS c FROM orders WHERE created_at LIKE ?", (f"{today_prefix}%",)).fetchone()["c"]
+        deposits_all = self.conn.execute("SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS c FROM deposits WHERE status = 'success'").fetchone()
+        deposits_today = self.conn.execute(
+            "SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS c FROM deposits WHERE status = 'success' AND created_at LIKE ?",
+            (f"{today_prefix}%",),
+        ).fetchone()
+        wallets = self.conn.execute("SELECT COALESCE(SUM(balance), 0) AS bal FROM users").fetchone()["bal"]
+        return {
+            "users": int(users_count),
+            "banned": int(banned_count),
+            "pending_orders": int(pending_orders),
+            "pending_upi": int(pending_upi),
+            "completed_orders": int(completed["c"]),
+            "today_orders": int(today_orders),
+            "revenue": round(float(completed["rev"]), 2),
+            "profit": round(float(completed["prof"]), 2),
+            "deposits_all": round(float(deposits_all["total"]), 2),
+            "deposits_all_count": int(deposits_all["c"]),
+            "deposits_today": round(float(deposits_today["total"]), 2),
+            "deposits_today_count": int(deposits_today["c"]),
+            "wallets_total": round(float(wallets), 2),
+            "services": self.count_services(),
+        }
+`;
+
+  const smmSyncPy = `"""Read-Only SMMVault service catalog fetcher and dynamic margin calculator.
+
+IMPORTANT: Strictly READ-ONLY (action=services ONLY). Zero automated order execution exists.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+import config
+
+
+def calculate_selling_rate(provider_rate: float, margin_percent: float, currency_multiplier: float = 1.0) -> float:
+    base_inr = max(0.0, provider_rate) * max(0.01, currency_multiplier)
+    return round(base_inr * (1.0 + max(0.0, margin_percent) / 100.0), 2)
+
+
+def calculate_order_pricing(
+    provider_rate: float,
+    margin_percent: float,
+    quantity: int,
+    currency_multiplier: float = 1.0,
+) -> tuple[float, float, float]:
+    base_rate_inr = round(max(0.0, provider_rate) * max(0.01, currency_multiplier), 2)
+    selling_rate_inr = calculate_selling_rate(provider_rate, margin_percent, currency_multiplier)
+    provider_cost = round((base_rate_inr * quantity) / 1000.0, 2)
+    charged_amount = round((selling_rate_inr * quantity) / 1000.0, 2)
+    profit = round(charged_amount - provider_cost, 2)
+    return provider_cost, charged_amount, profit
+
+
+async def fetch_smmvault_services() -> list[dict[str, Any]]:
+    if config.SMMVAULT_API_KEY and config.SMMVAULT_API_KEY != "YOUR_SMMVAULT_READONLY_API_KEY":
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.post(
+                config.SMMVAULT_API_URL,
+                data={"key": config.SMMVAULT_API_KEY, "action": "services"},
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if isinstance(payload, list):
+                return payload
+            if isinstance(payload, dict) and payload.get("error"):
+                raise RuntimeError(f"SMMVault API Error: {payload['error']}")
+            raise RuntimeError("Unexpected response format from SMMVault services endpoint.")
+
+    backup_file = Path("services_backup.json")
+    if backup_file.exists():
+        data = json.loads(backup_file.read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            return data
+
+    raise RuntimeError("SMMVAULT_API_KEY is not configured in .env (and no services_backup.json found).")
+`;
+
+  const paymentPy = `"""FamGateway Zero-Fee Automated UPI Payment client with local QR rendering & live progress polling."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import logging
+from typing import Any, Awaitable, Callable
+
+import qrcode
+from famgateway import FamGateway, FamGatewayError
+
+import config
+
+logger = logging.getLogger(__name__)
+
+
+def render_upi_qr_png(upi_intent: str) -> bytes:
+    """Render a crisp high-contrast PNG QR directly from FamGateway's upi_intent string."""
+    qr = qrcode.QRCode(box_size=10, border=4)
+    qr.add_data(upi_intent)
+    qr.make(fit=True)
+    bio = io.BytesIO()
+    qr.make_image(fill_color="black", back_color="white").save(bio, format="PNG")
+    return bio.getvalue()
+
+
+class FamPaymentClient:
+    def __init__(self, api_key: str = config.FAMGATEWAY_API_KEY) -> None:
+        self.api_key = api_key
+        self._client = FamGateway(api_key=api_key) if api_key else None
+
+    def _require_client(self) -> FamGateway:
+        if not self._client or self.api_key == "fam_YOUR_FAMGATEWAY_API_KEY":
+            raise RuntimeError("FAMGATEWAY_API_KEY is not configured in .env.")
+        return self._client
+
+    async def create_upi_order(self, amount: float, customer_name: str) -> dict[str, Any]:
+        client = self._require_client()
+
+        def _create() -> dict[str, Any]:
+            order = client.create_order(amount=round(amount, 2), customer_name=customer_name)
+            qr_bytes = render_upi_qr_png(order.upi_intent)
+            return {
+                "order_id": order.order_id,
+                "qr_url": order.qr_url,
+                "qr_bytes": qr_bytes,
+                "checkout_url": order.checkout_url,
+                "upi_intent": order.upi_intent,
+                "amount": round(amount, 2),
+            }
+
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                return await asyncio.to_thread(_create)
+            except (FamGatewayError, Exception) as exc:
+                last_exc = exc
+                if attempt == 0:
+                    await asyncio.sleep(1.5)
+        raise RuntimeError(f"FamGateway Error: {last_exc}")
+
+    async def poll_with_progress(
+        self,
+        order_id: str,
+        is_still_pending: Callable[[], bool],
+        on_progress: Callable[[int, int, str, str], Awaitable[None]],
+        on_paid: Callable[[str, str, float], Awaitable[None]],
+        on_expired: Callable[[], Awaitable[None]],
+        timeout_seconds: int = 600,
+        interval_seconds: int = 3,
+    ) -> None:
+        """Poll FamGateway every 3s while driving a live animated scanning progress bar."""
+        client = self._require_client()
+        stages = [
+            "Scanning UPI Gateway...",
+            "Checking Bank Settlement...",
+            "Verifying Transaction UTR...",
+            "Listening for Instant Confirmation...",
+        ]
+        elapsed = 0
+        tick = 0
+
+        while elapsed < timeout_seconds:
+            await asyncio.sleep(interval_seconds)
+            elapsed += interval_seconds
+            tick += 1
+
+            if not is_still_pending():
+                return
+
+            if tick % 2 == 0:
+                pos = (tick // 2) % 10 + 1
+                anim_bar = "▰" * pos + "▱" * (10 - pos)
+                stage_txt = stages[(tick // 2) % len(stages)]
+                rem_s = max(0, timeout_seconds - elapsed)
+                try:
+                    await on_progress(rem_s, pos, anim_bar, stage_txt)
+                except Exception:
+                    pass
+
+            try:
+                status = await asyncio.to_thread(client.get_status, order_id)
+                if getattr(status, "is_paid", False):
+                    utr = str(getattr(status, "utr", "") or "")
+                    sender = str(getattr(status, "sender_name", "") or "UPI User")
+                    paid_amount = float(getattr(status, "amount", 0) or 0)
+                    await on_paid(utr, sender, paid_amount)
+                    return
+                if getattr(status, "is_expired", False):
+                    await on_expired()
+                    return
+            except Exception as exc:
+                logger.debug("Polling order %s transient error: %s", order_id, exc)
+
+        await on_expired()
+`;
+
+  const receiptGenPy = `"""Official Verified PNG Photo Receipt + A4 PDF Invoice Generator (Pillow + QR Verification)."""
+
+from __future__ import annotations
+
+import io
+import os
+import qrcode
+from PIL import Image, ImageDraw, ImageFont
+
+import config
+
+
+def _receipt_safe_text(val: object, max_len: int = 30) -> str:
+    s = "" if val is None else str(val)
+    s = s.replace("•", "-").replace("—", "-").replace("–", "-")
+    cleaned = "".join(ch if (0x20 <= ord(ch) <= 0x7E) else " " for ch in s)
+    cleaned = " ".join(cleaned.split()).strip()
+    return (cleaned or "Telegram User")[:max_len]
+
+
+def _resolve_ttf_path(bold: bool = False) -> str | None:
+    priority = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "C:/Windows/Fonts/arialbd.ttf" if bold else "C:/Windows/Fonts/arial.ttf",
+    ]
+    for fp in priority:
+        if os.path.exists(fp):
+            return fp
+    for sdir in ("/usr/share/fonts", "/usr/local/share/fonts"):
+        if not os.path.isdir(sdir):
+            continue
+        for root, _, files in os.walk(sdir):
+            for fn in sorted(files):
+                low = fn.lower()
+                if not (low.endswith(".ttf") or low.endswith(".otf")):
+                    continue
+                if any(skip in low for skip in ("emoji", "symbol", "dingbat", "math")):
+                    continue
+                is_b = "bold" in low or "bd" in low
+                if bold == is_b and "italic" not in low:
+                    return os.path.join(root, fn)
+    return None
+
+
+def generate_receipt_files(
+    order_id: str,
+    user_id: int,
+    user_name: str,
+    amount_inr: float,
+    utr: str,
+    new_balance: float,
+    owner_username: str,
+    super_owner_id: int,
+    logo_enabled: bool = True,
+    bot_title: str = config.BOT_NAME,
+) -> tuple[bytes, bytes]:
+    """Generate crisp verified PNG receipt and matching PDF invoice bytes."""
+    W, H = 900, 1140
+    img = Image.new("RGB", (W, H), "#0b0f19")
+    draw = ImageDraw.Draw(img)
+
+    reg_ttf = _resolve_ttf_path(False)
+    bold_ttf = _resolve_ttf_path(True) or reg_ttf
+
+    def load_f(size: int, bold: bool = False):
+        fp = bold_ttf if bold else reg_ttf
+        if fp:
+            try:
+                return ImageFont.truetype(fp, size)
+            except Exception:
+                pass
+        try:
+            return ImageFont.load_default(size=size)
+        except TypeError:
+            return ImageFont.load_default()
+
+    f_title = load_f(34, True)
+    f_sub = load_f(19, False)
+    f_sec = load_f(22, True)
+    f_lbl = load_f(22, False)
+    f_val = load_f(23, True)
+    f_big = load_f(48, True)
+    f_foot = load_f(17, False)
+
+    # Outer frame & top header banner
+    draw.rounded_rectangle([35, 35, W - 35, H - 35], radius=28, fill="#131b2e", outline="#2563eb", width=3)
+    draw.rounded_rectangle([38, 38, W - 38, 210], radius=26, fill="#1e3a8a")
+
+    draw.text((75, 68), _receipt_safe_text(f"FAMGATEWAY x {bot_title.upper()}", 30), fill="#ffffff", font=f_title)
+    draw.text((75, 118), "OFFICIAL VERIFIED UPI PAYMENT RECEIPT (PNG / PDF)", fill="#93c5fd", font=f_sub)
+    draw.text((75, 152), "MSME Govt. of India Reg: UDYAM-BR-28-0050000", fill="#bfdbfe", font=f_foot)
+
+    # Optional circular Brand Logo uploaded from Admin Panel
+    if logo_enabled and os.path.exists(config.BRAND_LOGO_PATH):
+        try:
+            logo_raw = Image.open(config.BRAND_LOGO_PATH).convert("RGBA").resize((126, 126), Image.Resampling.LANCZOS)
+            mask = Image.new("L", (126, 126), 0)
+            ImageDraw.Draw(mask).ellipse((0, 0, 126, 126), fill=255)
+            lx, ly = W - 200, 60
+            draw.ellipse((lx - 4, ly - 4, lx + 130, ly + 130), fill="#38bdf8")
+            img.paste(logo_raw, (lx, ly), mask)
+        except Exception:
+            pass
+
+    # Verified Emerald Amount Box
+    draw.rounded_rectangle([75, 240, W - 75, 390], radius=20, fill="#064e3b", outline="#10b981", width=2)
+    draw.text((105, 260), "PAYMENT STATUS: VERIFIED & CREDITED", fill="#34d399", font=f_sec)
+    draw.text((105, 305), f"INR {config.fmt_num(amount_inr)}/-", fill="#ffffff", font=f_big)
+    draw.text((W - 350, 318), f"Wallet: Rs.{config.fmt_num(new_balance)}", fill="#6ee7b7", font=f_sec)
+
+    # Invoice verification QR
+    qr = qrcode.QRCode(box_size=4, border=2)
+    qr.add_data(f"https://famgateway.in/transaction-details.php?id={order_id}&utr={utr}")
+    qr.make(fit=True)
+    qr_img = qr.make_image(fill_color="#0b0f19", back_color="#ffffff").convert("RGB").resize((135, 135))
+
+    rows = [
+        ("Receipt / Order ID", _receipt_safe_text(order_id, 30)),
+        ("Bank UPI UTR No.", _receipt_safe_text(utr or "VERIFIED_INSTANT", 30)),
+        ("Date & Time (IST)", _receipt_safe_text(config.full_date_ist(), 30)),
+        ("Customer Name", _receipt_safe_text(user_name, 26)),
+        ("Customer TG ID", str(user_id)),
+        ("Amount Paid", f"Rs. {config.fmt_num(amount_inr)}/- (0% Fee UPI)"),
+        ("Updated Wallet", f"Rs. {config.fmt_num(new_balance)}/-"),
+        ("Payment Gateway", "FamGateway Zero-Fee P2P UPI"),
+        ("Authorized Owner", _receipt_safe_text(f"@{owner_username} ({super_owner_id})", 34)),
+    ]
+
+    y = 425
+    for label, val in rows:
+        draw.text((80, y), label, fill="#94a3b8", font=f_lbl)
+        draw.text((390, y), f":  {val}", fill="#f8fafc", font=f_val)
+        y += 50
+        draw.line([(80, y - 10), (W - 80, y - 10)], fill="#1e293b", width=1)
+
+    img.paste(qr_img, (W - 225, H - 205))
+    draw.text((80, H - 190), "Verified Direct UPI Settlement (0% Fee)", fill="#38bdf8", font=f_sec)
+    draw.text((80, H - 155), _receipt_safe_text(f"Issued: {config.log_date_ist()} IST - Support: @{owner_username}", 54), fill="#64748b", font=f_foot)
+    draw.text((80, H - 120), "Scan QR on the right to verify invoice authenticity.", fill="#475569", font=f_foot)
+
+    png_bio = io.BytesIO()
+    img.save(png_bio, format="PNG")
+    pdf_bio = io.BytesIO()
+    img.save(pdf_bio, format="PDF", resolution=150.0)
+    return png_bio.getvalue(), pdf_bio.getvalue()
+`;
+
+  const memoryBackupPy = `"""Full JSON Memory Backup & Backward-Compatible Revive Engine (DB + Settings + Brand Logo)."""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+from typing import Any
+
+import config
+from database import Database
+
+BACKUP_TABLES = [
+    "users",
+    "settings",
+    "admins",
+    "fsub_targets",
+    "promo_codes",
+    "promo_claims",
+    "services_cache",
+    "deposits",
+    "orders",
+]
+
+
+def export_full_memory_json(db: Database) -> tuple[bytes, dict[str, int]]:
+    logo_b64 = None
+    if os.path.exists(config.BRAND_LOGO_PATH):
+        try:
+            with open(config.BRAND_LOGO_PATH, "rb") as lf:
+                logo_b64 = base64.b64encode(lf.read()).decode("utf-8")
+        except Exception:
+            pass
+
+    dump: dict[str, Any] = {
+        "meta": {
+            "bot": config.BOT_NAME,
+            "version": "v2.0-Enterprise",
+            "owner_id": db.get_super_owner_id(),
+            "exported_at_ist": config.full_date_ist(),
+        },
+        "brand_logo_b64": logo_b64,
+        "tables": {},
+    }
+    stats: dict[str, int] = {}
+    for tbl in BACKUP_TABLES:
+        rows = [dict(r) for r in db.conn.execute(f"SELECT * FROM {tbl}").fetchall()]
+        dump["tables"][tbl] = rows
+        stats[tbl] = len(rows)
+
+    return json.dumps(dump, indent=2, ensure_ascii=False).encode("utf-8"), stats
+
+
+def restore_full_memory_json(db: Database, raw_bytes: bytes) -> dict[str, int]:
+    """Restore every table + brand logo safely (schema-aware column filtering)."""
+    payload = json.loads(raw_bytes.decode("utf-8"))
+    tables_data = payload.get("tables", payload)
+
+    if payload.get("brand_logo_b64"):
+        try:
+            with open(config.BRAND_LOGO_PATH, "wb") as lf:
+                lf.write(base64.b64decode(payload["brand_logo_b64"]))
+        except Exception:
+            pass
+
+    restored_counts: dict[str, int] = {}
+    cur = db.conn.cursor()
+
+    for tbl in BACKUP_TABLES:
+        rows = tables_data.get(tbl)
+        if not isinstance(rows, list):
+            continue
+        valid_cols = {r["name"] for r in cur.execute(f"PRAGMA table_info({tbl})").fetchall()}
+        if not valid_cols:
+            continue
+        if tbl != "settings":
+            cur.execute(f"DELETE FROM {tbl}")
+        inserted = 0
+        for r in rows:
+            if not isinstance(r, dict) or not r:
+                continue
+            filtered = {k: v for k, v in r.items() if k in valid_cols}
+            if not filtered:
+                continue
+            cols = ", ".join(filtered.keys())
+            placeholders = ", ".join(["?"] * len(filtered))
+            try:
+                cur.execute(f"INSERT OR REPLACE INTO {tbl} ({cols}) VALUES ({placeholders})", tuple(filtered.values()))
+                inserted += 1
+            except Exception:
+                continue
+        restored_counts[tbl] = inserted
+
+    # Guarantee Super Owner retains all powers after revive
+    owner_id = db.get_super_owner_id()
+    all_p = json.dumps([p[0] for p in config.ALL_ADMIN_POWERS])
+    cur.execute(
+        "INSERT OR REPLACE INTO admins (user_id, powers, added_by, added_at) VALUES (?, ?, ?, ?)",
+        (owner_id, all_p, owner_id, config.full_date_ist()),
+    )
+    db.conn.commit()
+    return restored_counts
+`;
+
+  return [
+    { path: 'telegram_api.py', language: 'python', description: 'Telegram Bot API 9.4 client with colored buttons, 3D emoji fallback & multipart uploads', content: telegramApiPy },
+    { path: 'ui_theme.py', language: 'python', description: 'Premium HTML blockquote cards, progress bars, numpads & colored buttons', content: uiThemePy },
+    { path: 'catalog_tree.py', language: 'python', description: 'App-first 2-level classifier (Telegram/Instagram/YouTube/etc. -> Members/Views/Likes)', content: catalogTreePy },
+    { path: 'payment.py', language: 'python', description: 'FamGateway zero-fee UPI QR renderer & live animated progress bar poller', content: paymentPy },
+    { path: 'receipt_gen.py', language: 'python', description: 'Official PNG photo receipt & A4 PDF invoice generator with verification QR', content: receiptGenPy },
+    { path: 'memory_backup.py', language: 'python', description: 'Full JSON memory export & schema-safe revive engine (users, orders, settings & logo)', content: memoryBackupPy },
+    { path: 'smm_sync.py', language: 'python', description: 'Read-only SMMVault catalog fetcher (action=services ONLY) & margin pricing math', content: smmSyncPy },
+    { path: 'database.py', language: 'python', description: 'SQLite WAL database for wallets, split-power admins, F-Sub, promos, deposits & orders', content: databasePy },
+    { path: 'config.py', language: 'python', description: 'IST clock helpers, env config, 12 split admin powers & 3D custom emoji registry', content: configPy },
+    { path: 'requirements.txt', language: 'text', description: 'Python dependencies (httpx, python-dotenv, famgateway, qrcode, Pillow)', content: requirements },
+    { path: '.env.example', language: 'env', description: 'Environment variables template for Bot Token, Owner ID, SMMVault & FamGateway', content: envExample },
+  ];
+}

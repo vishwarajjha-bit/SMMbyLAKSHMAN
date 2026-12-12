@@ -35,8 +35,9 @@ interface TelegramSimulatorProps {
 
 type SimScreen =
   | { type: 'menu' }
-  | { type: 'categories' }
-  | { type: 'services'; category: string }
+  | { type: 'apps' }
+  | { type: 'subservices'; platform: SmmService['platform'] }
+  | { type: 'services'; platform: SmmService['platform']; category: string }
   | { type: 'service_detail'; service: SmmService }
   | { type: 'order_form'; service: SmmService }
   | { type: 'order_confirmed'; order: SimulatedOrder }
@@ -45,6 +46,22 @@ type SimScreen =
   | { type: 'my_orders' }
   | { type: 'admin_home' }
   | { type: 'admin_queue' };
+
+const PLATFORM_ORDER: Array<{ key: SmmService['platform']; iconSlot: keyof BotConfig['emojis'] }> = [
+  { key: 'Telegram', iconSlot: 'bolt' },
+  { key: 'Instagram', iconSlot: 'fire' },
+  { key: 'YouTube', iconSlot: 'star' },
+  { key: 'Facebook', iconSlot: 'cart' },
+  { key: 'WhatsApp', iconSlot: 'support' },
+  { key: 'TikTok', iconSlot: 'fire' },
+];
+
+const PAYMENT_STAGES = [
+  'Scanning UPI Gateway...',
+  'Checking Bank Settlement...',
+  'Verifying Transaction UTR...',
+  'Listening for Instant Confirmation...',
+];
 
 const BUTTON_STYLES: Record<ButtonStyle, string> = {
   primary: 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white border border-blue-400/30',
@@ -155,6 +172,16 @@ export function TelegramSimulator({
   const [formError, setFormError] = useState<string | null>(null);
   const [customDeposit, setCustomDeposit] = useState('150');
   const [simNotice, setSimNotice] = useState<string | null>(null);
+  const [scanTick, setScanTick] = useState(1);
+
+  React.useEffect(() => {
+    if (screen.type !== 'deposit_qr' || screen.settled) return;
+    setScanTick(1);
+    const id = window.setInterval(() => {
+      setScanTick((prev) => (prev % 10) + 1);
+    }, 1800);
+    return () => window.clearInterval(id);
+  }, [screen]);
 
   React.useEffect(() => {
     if (focusedServiceId !== null) {
@@ -168,7 +195,6 @@ export function TelegramSimulator({
     }
   }, [focusedServiceId, services, onClearFocusedService]);
 
-  const categories = Array.from(new Set(services.map((s) => s.category)));
   const pendingOrders = orders.filter((o) => o.status === 'pending' || o.status === 'processing');
 
   const handleStartDeposit = (amount: number) => {
@@ -332,7 +358,7 @@ export function TelegramSimulator({
                   label="Order Services"
                   style="primary"
                   iconSlot="cart"
-                  onClick={() => setScreen({ type: 'categories' })}
+                  onClick={() => setScreen({ type: 'apps' })}
                 />
                 <ColoredTgButton
                   label="Add Funds (UPI)"
@@ -359,55 +385,107 @@ export function TelegramSimulator({
           </>
         )}
 
-        {/* SCREEN: CATEGORIES */}
-        {screen.type === 'categories' && (
+        {/* SCREEN: APP-FIRST SOCIAL PLATFORM SELECTOR */}
+        {screen.type === 'apps' && (
           <>
             {renderQuotedBubble(
               'cart',
-              'Select Service Category',
+              'Choose Social App',
               <>
                 <p className="text-slate-200">
-                  Prices include your live{' '}
-                  <span className="font-mono text-sky-300">+{config.marginPercent}%</span> admin
-                  margin.
+                  Pick a platform below to browse its sub-services (Members, Post Views, Reactions, Followers, Likes).
                 </p>
                 <p className="text-xs text-slate-400">
-                  Read-only SMMVault catalog · Manual fulfillment ({config.waitingPeriodText})
+                  Live <span className="font-mono text-sky-300">+{config.marginPercent}%</span> admin margin · Manual fulfillment ({config.waitingPeriodText})
                 </p>
               </>,
             )}
-            <div className="space-y-1.5">
-              {categories.map((cat) => (
-                <div key={cat} className="flex">
+            <div className="grid grid-cols-2 gap-2">
+              {PLATFORM_ORDER.map(({ key, iconSlot }) => {
+                const count = services.filter((s) => s.platform === key).length;
+                if (count === 0) return null;
+                return (
                   <ColoredTgButton
-                    label={cat}
+                    key={key}
+                    label={`${key} (${count})`}
                     style="primary"
-                    iconSlot="star"
-                    onClick={() => setScreen({ type: 'services', category: cat })}
+                    iconSlot={iconSlot}
+                    onClick={() => setScreen({ type: 'subservices', platform: key })}
                   />
-                </div>
-              ))}
-              <div className="flex pt-1">
-                <ColoredTgButton
-                  label="Main Menu"
-                  style="danger"
-                  iconSlot="cross"
-                  onClick={() => setScreen({ type: 'menu' })}
-                />
-              </div>
+                );
+              })}
+            </div>
+            <div className="flex pt-1">
+              <ColoredTgButton
+                label="Main Menu"
+                style="danger"
+                iconSlot="cross"
+                onClick={() => setScreen({ type: 'menu' })}
+              />
             </div>
           </>
         )}
 
-        {/* SCREEN: SERVICES IN CATEGORY */}
+        {/* SCREEN: SUB-SERVICES INSIDE CHOSEN APP */}
+        {screen.type === 'subservices' && (() => {
+          const appCategories = Array.from(
+            new Set(services.filter((s) => s.platform === screen.platform).map((s) => s.category)),
+          );
+          return (
+            <>
+              {renderQuotedBubble(
+                'bolt',
+                `${screen.platform} Services`,
+                <p className="text-slate-200">
+                  Select which <strong className="text-white">{screen.platform}</strong> service type you want to order:
+                </p>,
+              )}
+              <div className="space-y-1.5">
+                {appCategories.map((cat) => {
+                  const cnt = services.filter(
+                    (s) => s.platform === screen.platform && s.category === cat,
+                  ).length;
+                  return (
+                    <div key={cat} className="flex">
+                      <ColoredTgButton
+                        label={`${cat} (${cnt})`}
+                        style="primary"
+                        iconSlot="star"
+                        onClick={() =>
+                          setScreen({ type: 'services', platform: screen.platform, category: cat })
+                        }
+                      />
+                    </div>
+                  );
+                })}
+                <div className="flex gap-2 pt-1">
+                  <ColoredTgButton
+                    label="All Apps"
+                    style="primary"
+                    iconSlot="cart"
+                    onClick={() => setScreen({ type: 'apps' })}
+                  />
+                  <ColoredTgButton
+                    label="Main Menu"
+                    style="danger"
+                    iconSlot="cross"
+                    onClick={() => setScreen({ type: 'menu' })}
+                  />
+                </div>
+              </div>
+            </>
+          );
+        })()}
+
+        {/* SCREEN: PACKAGES IN SUB-SERVICE */}
         {screen.type === 'services' && (
           <>
             {renderQuotedBubble(
               'fire',
-              screen.category,
+              `${screen.platform} → ${screen.category}`,
               <div className="space-y-2">
                 {services
-                  .filter((s) => s.category === screen.category)
+                  .filter((s) => s.platform === screen.platform && s.category === screen.category)
                   .map((svc) => {
                     const price = calculateSellingRate(
                       svc.providerRate,
@@ -429,7 +507,7 @@ export function TelegramSimulator({
             )}
             <div className="space-y-1.5">
               {services
-                .filter((s) => s.category === screen.category)
+                .filter((s) => s.platform === screen.platform && s.category === screen.category)
                 .map((svc) => {
                   const price = calculateSellingRate(
                     svc.providerRate,
@@ -453,10 +531,10 @@ export function TelegramSimulator({
                 })}
               <div className="flex gap-2 pt-1">
                 <ColoredTgButton
-                  label="Categories"
+                  label={`${screen.platform} Menu`}
                   style="primary"
-                  iconSlot="cart"
-                  onClick={() => setScreen({ type: 'categories' })}
+                  iconSlot="bolt"
+                  onClick={() => setScreen({ type: 'subservices', platform: screen.platform })}
                 />
                 <ColoredTgButton
                   label="Main Menu"
@@ -525,7 +603,9 @@ export function TelegramSimulator({
                     label="Back"
                     style="primary"
                     iconSlot="cart"
-                    onClick={() => setScreen({ type: 'services', category: svc.category })}
+                    onClick={() =>
+                      setScreen({ type: 'services', platform: svc.platform, category: svc.category })
+                    }
                   />
                   <ColoredTgButton
                     label="Menu"
@@ -743,101 +823,143 @@ export function TelegramSimulator({
           </>
         )}
 
-        {/* SCREEN: FAMGATEWAY DYNAMIC QR & AUTO-POLL */}
-        {screen.type === 'deposit_qr' && (
-          <>
-            <div className="bg-[#182533] text-slate-100 rounded-2xl rounded-tl-md p-3.5 border border-slate-700/60 space-y-3">
-              {!screen.settled && <InlineQrSvg seed={screen.orderId} />}
+        {/* SCREEN: FAMGATEWAY DYNAMIC QR + LIVE PROGRESS BAR + VERIFIED PNG/PDF RECEIPT */}
+        {screen.type === 'deposit_qr' && (() => {
+          const animBar = '▰'.repeat(scanTick) + '▱'.repeat(10 - scanTick);
+          const stageTxt = PAYMENT_STAGES[(scanTick - 1) % PAYMENT_STAGES.length];
+          return (
+            <>
+              {!screen.settled ? (
+                <>
+                  <div className="bg-[#182533] text-slate-100 rounded-2xl rounded-tl-md p-3.5 border border-slate-700/60 space-y-3">
+                    <InlineQrSvg seed={screen.orderId} />
+                    <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                      <Tg3DEmoji slot="wallet" />
+                      <span>Scan &amp; Pay {formatInr(screen.amount)} (0% Fee)</span>
+                    </div>
+                    <div className="bg-[#1E3144]/90 rounded-lg px-3 py-2.5 border border-sky-400/25 text-xs space-y-1 font-mono tabular-nums">
+                      <div>
+                        <span className="text-slate-400">Order ID: </span>
+                        <span className="text-white">{screen.orderId}</span>
+                      </div>
+                      <div className="text-slate-300 font-sans pt-0.5">
+                        Scan QR in GPay, PhonePe, Paytm or tap Pay Now below.
+                      </div>
+                    </div>
+                  </div>
 
-              <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                <Tg3DEmoji slot={screen.settled ? 'check' : 'wallet'} />
-                <span>
-                  {screen.settled
-                    ? 'Payment Verified & Credited!'
-                    : `UPI Session · ${screen.orderId}`}
-                </span>
-              </div>
-
-              <div className="bg-[#1E3144]/90 rounded-lg px-3 py-2.5 border border-sky-400/25 text-xs space-y-1 font-mono tabular-nums">
-                <div>
-                  <span className="text-slate-400">Amount: </span>
-                  <span className="text-emerald-300 font-semibold">
-                    {formatInr(screen.amount)}
-                  </span>
-                </div>
-                {screen.settled ? (
-                  <>
-                    <div>
-                      <span className="text-slate-400">Bank UTR: </span>
-                      <span className="text-white">{screen.settled.utr}</span>
-                    </div>
-                    <div>
-                      <span className="text-slate-400">New Balance: </span>
-                      <span className="text-emerald-300 font-semibold">
-                        {formatInr(walletBalance)}
-                      </span>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div>
-                      <span className="text-slate-400">Polling: </span>
-                      <span className="text-sky-300">/api/checkout-status.php (3s)</span>
-                    </div>
-                    <div className="text-slate-300 font-sans pt-1">
-                      Scan QR or pay via GPay, PhonePe, Paytm, or FamPay.
-                    </div>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {!screen.settled ? (
-              <div className="space-y-2">
-                <div className="flex">
-                  <ColoredTgButton
-                    label="Simulate UPI Payment Paid"
-                    style="success"
-                    iconSlot="check"
-                    onClick={() => handleSimulateUpiPaid(screen.orderId, screen.amount)}
-                  />
-                </div>
-                <div className="flex gap-2">
-                  <a
-                    href={`https://famgateway.in/pay.php?order_id=${screen.orderId}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="flex-1 min-h-[40px] px-3 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  {/* Live Payment Detection Progress Bar Message */}
+                  <div
+                    data-testid="sim-upi-progress"
+                    className="bg-[#182533] text-slate-100 rounded-2xl rounded-tl-md p-3 border border-sky-500/35 space-y-1.5"
                   >
-                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Web Checkout</span>
-                  </a>
-                  <ColoredTgButton
-                    label="Cancel"
-                    style="danger"
-                    iconSlot="cross"
-                    onClick={() => setScreen({ type: 'deposit_menu' })}
-                  />
-                </div>
-              </div>
-            ) : (
-              <div className="flex gap-2">
-                <ColoredTgButton
-                  label="Order Services"
-                  style="primary"
-                  iconSlot="cart"
-                  onClick={() => setScreen({ type: 'categories' })}
-                />
-                <ColoredTgButton
-                  label="Main Menu"
-                  style="success"
-                  iconSlot="crown"
-                  onClick={() => setScreen({ type: 'menu' })}
-                />
-              </div>
-            )}
-          </>
-        )}
+                    <div className="flex items-center gap-2 text-xs font-semibold text-sky-300">
+                      <Tg3DEmoji slot="clock" />
+                      <span>Live Payment Detection Active</span>
+                    </div>
+                    <div className="bg-[#1E3144]/90 rounded-lg px-3 py-2 border border-sky-400/25 text-xs space-y-1">
+                      <div className="font-mono text-emerald-300 tracking-wider">
+                        {animBar} <span className="text-white font-sans font-semibold">{stageTxt}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-400 font-mono tabular-nums">
+                        Order {screen.orderId} · Time Left: 9m {String(60 - scanTick * 3).padStart(2, '0')}s
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex">
+                      <ColoredTgButton
+                        label="Simulate UPI Payment Paid"
+                        style="success"
+                        iconSlot="check"
+                        onClick={() => handleSimulateUpiPaid(screen.orderId, screen.amount)}
+                      />
+                    </div>
+                    <div className="flex gap-2">
+                      <a
+                        href={`https://famgateway.in/pay.php?order_id=${screen.orderId}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex-1 min-h-[40px] px-3 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Pay {formatInr(screen.amount)} Now</span>
+                      </a>
+                      <ColoredTgButton
+                        label="Cancel"
+                        style="danger"
+                        iconSlot="cross"
+                        onClick={() => setScreen({ type: 'deposit_menu' })}
+                      />
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {/* Official Dark-Navy Verified PNG Receipt + PDF Invoice Card */}
+                  <div
+                    data-testid="sim-upi-receipt"
+                    className="bg-[#0B0F19] rounded-2xl border-2 border-blue-600/80 overflow-hidden shadow-md"
+                  >
+                    <div className="bg-[#1E3A8A] px-3.5 py-2.5">
+                      <div className="text-xs font-bold text-white tracking-wide uppercase">
+                        FAMGATEWAY × {config.botName}
+                      </div>
+                      <div className="text-[10px] text-blue-200 font-mono">
+                        OFFICIAL VERIFIED UPI PAYMENT RECEIPT (PNG / PDF)
+                      </div>
+                    </div>
+                    <div className="p-3.5 space-y-2.5">
+                      <div className="bg-[#064E3B] border border-emerald-500/70 rounded-lg px-3 py-2 flex items-center justify-between">
+                        <div>
+                          <div className="text-[10px] font-semibold text-emerald-300">
+                            STATUS: VERIFIED &amp; CREDITED
+                          </div>
+                          <div className="text-lg font-bold text-white font-mono tabular-nums">
+                            {formatInr(screen.amount)}/-
+                          </div>
+                        </div>
+                        <div className="text-right font-mono text-xs tabular-nums">
+                          <div className="text-[10px] text-emerald-200">Updated Wallet</div>
+                          <div className="text-emerald-300 font-semibold">{formatInr(walletBalance)}</div>
+                        </div>
+                      </div>
+                      <div className="text-[11px] font-mono tabular-nums space-y-1 text-slate-300">
+                        <div className="flex justify-between border-b border-slate-800 pb-1">
+                          <span className="text-slate-400">Receipt ID</span>
+                          <span className="text-white">{screen.orderId}</span>
+                        </div>
+                        <div className="flex justify-between border-b border-slate-800 pb-1">
+                          <span className="text-slate-400">Bank UTR</span>
+                          <span className="text-white">{screen.settled.utr}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-slate-400">PDF Invoice</span>
+                          <span className="text-sky-300">Invoice_{screen.orderId}.pdf</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <ColoredTgButton
+                      label="Order Services"
+                      style="primary"
+                      iconSlot="cart"
+                      onClick={() => setScreen({ type: 'apps' })}
+                    />
+                    <ColoredTgButton
+                      label="Main Menu"
+                      style="success"
+                      iconSlot="crown"
+                      onClick={() => setScreen({ type: 'menu' })}
+                    />
+                  </div>
+                </>
+              )}
+            </>
+          );
+        })()}
 
         {/* SCREEN: MY ORDERS */}
         {screen.type === 'my_orders' && (
@@ -881,7 +1003,7 @@ export function TelegramSimulator({
                 label="New Order"
                 style="primary"
                 iconSlot="cart"
-                onClick={() => setScreen({ type: 'categories' })}
+                onClick={() => setScreen({ type: 'apps' })}
               />
               <ColoredTgButton
                 label="Main Menu"

@@ -1,0 +1,2784 @@
+import type { BotConfig, GeneratedFile } from '../types/bot';
+
+export function buildHandlerPythonFiles(config: BotConfig): GeneratedFile[] {
+  const adminHandlersPy = `"""Enterprise Categorized Admin Control Room Mixin for ${config.botName}.
+
+Includes:
+- Stop / Restart Bot Services (Maintenance Mode + Broadcast)
+- Pending Manual Orders Fulfillment (Processing / Completed / Refund)
+- Read-Only SMMVault Catalog Sync, Dynamic Margin %, Currency Multiplier & Waiting Period
+- Split-Power Admin Manager (12 granular powers + Transfer Super Ownership)
+- User Lookup, Ban/Unban, Add/Cut Wallet, Export All Users (.txt)
+- Pending UPI Manual Approve (with PNG+PDF Receipt) / Cancel & Revenue Stats
+- Force-Subscribe Manager (Public & Private Channels/Groups)
+- Promo / Gift Codes + 1-Tap Redeem Broadcast
+- Referral Bonus, VIP Target & Welcome Gift Manager
+- Targeted Broadcast (All / Specific / Except + Premium Quote vs Simple Text)
+- Paginated 3D Custom Emoji Editor & First-Time /start Intro Emoji/Sticker
+- Forward-to-Set Log Channel, Receipt Brand Logo Upload & Toggle
+- Forward-to-Set Backup Channel, Auto-Backup Timer, Export Full Memory (.json) & Revive Memory
+- Factory Wipe protected by Secret Code Numpad (with pre-wipe safety backup)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+from typing import Any
+
+import config
+from memory_backup import export_full_memory_json, restore_full_memory_json
+from smm_sync import fetch_smmvault_services
+from ui_theme import btn, build_numpad, esc_html, make_progress_bar, markup, premium_card, quote, tg_emoji
+
+logger = logging.getLogger("smmvault_bot")
+
+
+class AdminHandlersMixin:
+    """Mixin inherited by SmmVaultEnterpriseBot."""
+
+    def _can(self, user_id: int, power: str | None = None) -> bool:
+        if not self.db.is_admin(user_id):
+            return False
+        if power is None:
+            return True
+        return self.db.has_power(user_id, power)
+
+    def _u_label(self, user: dict[str, Any]) -> str:
+        uname = user.get("username") or ""
+        return f"@{uname}" if uname else (user.get("full_name") or str(user.get("user_id", "")))
+
+    async def show_admin_home(self, chat_id: int, user_id: int, message_id: int | None = None) -> None:
+        if not self.db.is_admin(user_id):
+            return
+        emojis = self.db.get_emojis()
+        stats = self.db.get_admin_stats()
+        stopped = self.db.is_service_stopped()
+        is_owner = self.db.is_super_owner(user_id)
+        role_txt = "Super Owner (Full Authority)" if is_owner else "Delegated Admin"
+        status_txt = "STOPPED (Maintenance)" if stopped else "LIVE & RUNNING"
+
+        text = premium_card(
+            emojis,
+            "admin",
+            "Admin Control Room",
+            [
+                f"Role: <b>{role_txt}</b>",
+                f"Bot Status: <b>{status_txt}</b>",
+                f"Users: <b>{stats['users']}</b> | Banned: <b>{stats['banned']}</b>",
+                f"Pending Orders: <b>{stats['pending_orders']}</b> | Pending UPI: <b>{stats['pending_upi']}</b>",
+                f"Today UPI: <b>₹{stats['deposits_today']:.2f}</b> | All-Time: <b>₹{stats['deposits_all']:.2f}</b>",
+                f"Completed Profit: <b>₹{stats['profit']:.2f}</b> | Margin: <b>+{self.db.get_margin_percent():g}%</b>",
+                f"Synced Services: <b>{stats['services']}</b> | Wait: <b>{esc_html(self.db.get_waiting_period())}</b>",
+            ],
+            footer="Select a management category below.",
+        )
+
+        rows: list[list[dict[str, Any]]] = []
+        if self._can(user_id, "service_control"):
+            if stopped:
+                rows.append([btn("RESTART BOT SERVICES (GO LIVE)", callback_data="adm:svc_restart", style="success", emojis=emojis, icon_key="check")])
+            else:
+                rows.append([btn("STOP BOT SERVICES (MAINTENANCE)", callback_data="adm:svc_stop_menu", style="danger", emojis=emojis, icon_key="alert")])
+
+        row1 = []
+        if self._can(user_id, "orders") or self._can(user_id, "catalog"):
+            row1.append(btn("Orders & Catalog", callback_data="adm:cat:orders", style="primary", emojis=emojis, icon_key="cart"))
+        if self._can(user_id, "wallet") or self._can(user_id, "promos") or self._can(user_id, "referral"):
+            row1.append(btn("Economy & Promos", callback_data="adm:cat:economy", style="success", emojis=emojis, icon_key="wallet"))
+        if row1:
+            rows.append(row1)
+
+        row2 = []
+        if self._can(user_id, "users") or self._can(user_id, "fsub"):
+            row2.append(btn("Users & F-Sub", callback_data="adm:cat:users", style="primary", emojis=emojis, icon_key="user"))
+        if self._can(user_id, "broadcast") or self._can(user_id, "emojis"):
+            row2.append(btn("Broadcast & UI", callback_data="adm:cat:ui", style="primary", emojis=emojis, icon_key="star"))
+        if row2:
+            rows.append(row2)
+
+        row3 = []
+        if self._can(user_id, "log_channel") or self._can(user_id, "backup_channel"):
+            row3.append(btn("Logs & Backup", callback_data="adm:cat:logs", style="primary", emojis=emojis, icon_key="backup"))
+        if is_owner:
+            row3.append(btn("Owner & Admins", callback_data="adm:cat:owner", style="danger", emojis=emojis, icon_key="crown"))
+        if row3:
+            rows.append(row3)
+
+        rows.append([btn("Back to User Menu", callback_data="menu:home", style="danger", emojis=emojis, icon_key="bolt")])
+        await self._send_or_edit(chat_id, message_id, text, markup(rows))
+
+    async def show_admin_category(self, chat_id: int, user_id: int, cat: str, message_id: int | None = None) -> None:
+        emojis = self.db.get_emojis()
+        rows: list[list[dict[str, Any]]] = []
+
+        if cat == "orders":
+            stats = self.db.get_admin_stats()
+            text = premium_card(
+                emojis,
+                "cart",
+                "Orders & Read-Only Catalog",
+                [
+                    f"Pending Manual Orders: <b>{stats['pending_orders']}</b>",
+                    f"Synced SMMVault Services: <b>{stats['services']}</b>",
+                    f"Dynamic Profit Margin: <b>+{self.db.get_margin_percent():g}%</b>",
+                    f"Currency Multiplier: <b>{self.db.get_currency_multiplier():g}x</b>",
+                    f"Order Waiting Period: <b>{esc_html(self.db.get_waiting_period())}</b>",
+                ],
+                footer="SMMVault sync is strictly READ-ONLY (action=services). All orders are manually fulfilled.",
+            )
+            if self._can(user_id, "orders"):
+                rows.append([btn(f"Pending Orders Queue ({stats['pending_orders']})", callback_data="adm:orders", style="primary", emojis=emojis, icon_key="clock")])
+            if self._can(user_id, "catalog"):
+                rows.append([btn("Sync SMMVault Catalog Now", callback_data="adm:sync", style="success", emojis=emojis, icon_key="bolt")])
+                rows.append([
+                    btn("Set Margin %", callback_data="adm:set_margin", style="primary", emojis=emojis, icon_key="chart"),
+                    btn("Set Wait Time", callback_data="adm:set_wait", style="primary", emojis=emojis, icon_key="clock"),
+                ])
+                rows.append([btn("Set Currency Multiplier", callback_data="adm:set_mult", style="primary", emojis=emojis, icon_key="wallet")])
+
+        elif cat == "economy":
+            stats = self.db.get_admin_stats()
+            ref_on = "ON" if self.db.get_int("referral_enabled", 1) == 1 else "OFF"
+            wel_on = "ON" if self.db.get_int("bonus_enabled", 0) == 1 else "OFF"
+            text = premium_card(
+                emojis,
+                "wallet",
+                "Economy, UPI & Promos",
+                [
+                    f"Today UPI Deposits: <b>₹{stats['deposits_today']:.2f}</b> ({stats['deposits_today_count']})",
+                    f"All-Time UPI Deposits: <b>₹{stats['deposits_all']:.2f}</b> ({stats['deposits_all_count']})",
+                    f"Total User Wallet Liability: <b>₹{stats['wallets_total']:.2f}</b>",
+                    f"Pending UPI Requests: <b>{stats['pending_upi']}</b>",
+                    f"Referral System: <b>{ref_on}</b> (₹{self.db.get_float('ref_bonus', 5.0):g}/ref, VIP: {self.db.get_int('vip_ref_target', 10)})",
+                    f"Welcome Bonus: <b>{wel_on}</b> (₹{self.db.get_float('welcome_bonus', 0.0):g})",
+                ],
+            )
+            if self._can(user_id, "wallet"):
+                rows.append([
+                    btn("Add / Cut Balance", callback_data="adm:credit_menu", style="success", emojis=emojis, icon_key="wallet"),
+                    btn(f"Pending UPI ({stats['pending_upi']})", callback_data="adm:pending_upi", style="primary", emojis=emojis, icon_key="clock"),
+                ])
+                rows.append([btn("Detailed Revenue Stats", callback_data="adm:stats", style="primary", emojis=emojis, icon_key="chart")])
+            if self._can(user_id, "promos"):
+                rows.append([btn("Promo / Gift Codes", callback_data="adm:promos", style="success", emojis=emojis, icon_key="gift")])
+            if self._can(user_id, "referral"):
+                rows.append([
+                    btn("Referral & VIP Settings", callback_data="adm:ref_settings", style="primary", emojis=emojis, icon_key="crown"),
+                    btn("Welcome Gift Settings", callback_data="adm:welcome_settings", style="primary", emojis=emojis, icon_key="star"),
+                ])
+
+        elif cat == "users":
+            fsub_cnt = len(self.db.list_fsub_targets())
+            stats = self.db.get_admin_stats()
+            text = premium_card(
+                emojis,
+                "user",
+                "Users & Force-Subscribe",
+                [
+                    f"Registered Users: <b>{stats['users']}</b>",
+                    f"Banned Users: <b>{stats['banned']}</b>",
+                    f"Active F-Sub Channels/Groups: <b>{fsub_cnt}</b>",
+                ],
+            )
+            if self._can(user_id, "users"):
+                rows.append([
+                    btn("User Lookup", callback_data="adm:user_lookup", style="primary", emojis=emojis, icon_key="user"),
+                    btn("Ban / Unban User", callback_data="adm:ban_prompt", style="danger", emojis=emojis, icon_key="alert"),
+                ])
+                rows.append([btn("Export All Users (.txt)", callback_data="adm:export_users", style="success", emojis=emojis, icon_key="backup")])
+            if self._can(user_id, "fsub"):
+                rows.append([btn(f"Force-Subscribe Manager ({fsub_cnt})", callback_data="adm:fsub", style="primary", emojis=emojis, icon_key="bolt")])
+
+        elif cat == "ui":
+            intro_on = "ON" if self.db.get_int("start_intro_enabled", 1) == 1 else "OFF"
+            text = premium_card(
+                emojis,
+                "star",
+                "Broadcast & 3D Premium UI",
+                [
+                    f"Configured 3D Emoji Slots: <b>{len(emojis)}</b>",
+                    f"First-Time /start Intro Effect: <b>{intro_on}</b>",
+                ],
+                footer="Send any custom emoji with /getemoji to extract its numeric ID.",
+            )
+            if self._can(user_id, "broadcast"):
+                rows.append([btn("Targeted Broadcast", callback_data="adm:broadcast_menu", style="success", emojis=emojis, icon_key="fire")])
+            if self._can(user_id, "emojis"):
+                rows.append([btn("Edit 3D Custom Emojis", callback_data="adm:emojis:0", style="primary", emojis=emojis, icon_key="star")])
+                rows.append([btn("First-Time /start Intro Settings", callback_data="adm:intro_menu", style="primary", emojis=emojis, icon_key="crown")])
+
+        elif cat == "logs":
+            log_id = self.db.get_int("log_channel_id", 0)
+            log_title = self.db.get_setting("log_channel_title", "Not Configured")
+            bkp_id = self.db.get_int("backup_channel_id", 0)
+            bkp_title = self.db.get_setting("backup_channel_title", "Not Configured")
+            auto_m = self.db.get_int("auto_backup_mins", 0)
+            logo_on = "ON" if self.db.get_int("brand_logo_enabled", 1) == 1 else "OFF"
+            logo_exists = "Uploaded" if os.path.exists(config.BRAND_LOGO_PATH) else "Not Set"
+            text = premium_card(
+                emojis,
+                "backup",
+                "Logs, Receipt Logo & Memory Backup",
+                [
+                    f"Log Channel: <b>{esc_html(log_title)}</b> (<code>{log_id or 'OFF'}</code>)",
+                    f"Backup Channel: <b>{esc_html(bkp_title)}</b> (<code>{bkp_id or 'OFF'}</code>)",
+                    f"Auto-Backup Timer: <b>{f'Every {auto_m} mins' if auto_m > 0 else 'Disabled'}</b>",
+                    f"Receipt Brand Logo: <b>{logo_exists}</b> | Display: <b>{logo_on}</b>",
+                ],
+            )
+            if self._can(user_id, "log_channel"):
+                rows.append([
+                    btn("Set Log Channel", callback_data="adm:set_log_ch", style="primary", emojis=emojis, icon_key="bolt"),
+                    btn("Receipt Brand Logo", callback_data="adm:logo_menu", style="primary", emojis=emojis, icon_key="star"),
+                ])
+            if self._can(user_id, "backup_channel"):
+                rows.append([
+                    btn("Set Backup Channel", callback_data="adm:set_bkp_ch", style="primary", emojis=emojis, icon_key="backup"),
+                    btn("Auto-Backup Timer", callback_data="adm:auto_bkp", style="primary", emojis=emojis, icon_key="clock"),
+                ])
+                rows.append([
+                    btn("Get Full Memory (.json)", callback_data="adm:get_memory", style="success", emojis=emojis, icon_key="backup"),
+                    btn("Revive Memory (.json)", callback_data="adm:revive_memory", style="danger", emojis=emojis, icon_key="bolt"),
+                ])
+
+        elif cat == "owner" and self.db.is_super_owner(user_id):
+            admins = self.db.list_admins()
+            text = premium_card(
+                emojis,
+                "crown",
+                "Super Owner & Security",
+                [
+                    f"Super Owner ID: <code>{self.db.get_super_owner_id()}</code>",
+                    f"Total Configured Admins: <b>{len(admins)}</b>",
+                ],
+                footer="Only the Super Owner can add/remove admins, transfer ownership, or wipe data.",
+            )
+            rows.append([btn("Manage Admins & Split Powers", callback_data="adm:admins_list", style="primary", emojis=emojis, icon_key="admin")])
+            rows.append([btn("Transfer Super Ownership", callback_data="adm:transfer_owner", style="danger", emojis=emojis, icon_key="crown")])
+            rows.append([btn("Factory Wipe All Data", callback_data="adm:wipe_start", style="danger", emojis=emojis, icon_key="alert")])
+        else:
+            await self.show_admin_home(chat_id, user_id, message_id)
+            return
+
+        rows.append([btn("Back to Admin Room", callback_data="adm:home", style="danger", emojis=emojis, icon_key="admin")])
+        await self._send_or_edit(chat_id, message_id, text, markup(rows))
+
+    # ==================== ADMIN CALLBACK ROUTER ====================
+    async def handle_admin_callback(
+        self, cb_id: str, chat_id: int, msg_id: int, user_id: int, data: str
+    ) -> bool:
+        if not data.startswith("adm:"):
+            return False
+        if not self.db.is_admin(user_id):
+            await self.api.answer_callback(cb_id, "Admin access required.", show_alert=True)
+            return True
+
+        emojis = self.db.get_emojis()
+        parts = data.split(":")
+        action = parts[1] if len(parts) > 1 else "home"
+
+        if action == "home":
+            self.states.pop(user_id, None)
+            await self.api.answer_callback(cb_id)
+            await self.show_admin_home(chat_id, user_id, msg_id)
+            return True
+
+        if action == "cat" and len(parts) >= 3:
+            self.states.pop(user_id, None)
+            await self.api.answer_callback(cb_id)
+            await self.show_admin_category(chat_id, user_id, parts[2], msg_id)
+            return True
+
+        # ---- Service Control (Stop / Restart) ----
+        if action == "svc_stop_menu" and self._can(user_id, "service_control"):
+            await self.api.answer_callback(cb_id)
+            text = premium_card(
+                emojis,
+                "alert",
+                "Stop Bot Services (Maintenance)",
+                ["Choose whether to broadcast the default maintenance notice or write a custom reason to all users."],
+            )
+            kb = markup([
+                [btn("Stop with Default Message", callback_data="adm:svc_stop_default", style="danger", emojis=emojis, icon_key="alert")],
+                [btn("Stop with Custom Reason", callback_data="adm:svc_stop_custom", style="primary", emojis=emojis, icon_key="support")],
+                [btn("Cancel", callback_data="adm:home", style="primary")],
+            ])
+            await self._send_or_edit(chat_id, msg_id, text, kb)
+            return True
+
+        if action == "svc_stop_default" and self._can(user_id, "service_control"):
+            await self.api.answer_callback(cb_id, "Stopping bot services...")
+            await self._execute_service_stop(chat_id, user_id, msg_id, "Bot services are temporarily paused for scheduled maintenance. We will be back shortly!")
+            return True
+
+        if action == "svc_stop_custom" and self._can(user_id, "service_control"):
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": "adm_stop_reason"}
+            await self._send_or_edit(
+                chat_id,
+                msg_id,
+                premium_card(emojis, "alert", "Custom Maintenance Notice", ["Send the maintenance reason message to broadcast to all users."]),
+                markup([[btn("Cancel", callback_data="adm:home", style="danger")]]),
+            )
+            return True
+
+        if action == "svc_restart" and self._can(user_id, "service_control"):
+            await self.api.answer_callback(cb_id, "Restarting bot services...")
+            self.db.set_setting("service_stopped", "0")
+            notice = premium_card(
+                emojis,
+                "check",
+                f"{config.BOT_NAME} Is Back Live!",
+                ["Maintenance is complete. All SMM services and instant UPI deposits are now active again!"],
+            )
+            sent = await self._broadcast_raw(self.db.list_all_user_ids(), notice)
+            await self.send_log("#BOT_SERVICES_RESTARTED", "check", self.db.get_user(user_id), [("Notified Users", str(sent))])
+            await self.show_admin_home(chat_id, user_id, msg_id)
+            return True
+
+        # ---- Orders Queue & Status Actions ----
+        if action == "orders" and self._can(user_id, "orders"):
+            await self.api.answer_callback(cb_id)
+            await self._show_pending_orders(chat_id, msg_id)
+            return True
+
+        if action == "ord" and len(parts) == 4 and self._can(user_id, "orders"):
+            order_code, new_status = parts[2], parts[3]
+            if new_status not in ("processing", "completed", "refunded"):
+                await self.api.answer_callback(cb_id, "Invalid status.")
+                return True
+            order = self.db.update_order_status(order_code, new_status)
+            if not order:
+                await self.api.answer_callback(cb_id, "Order not found.", show_alert=True)
+                return True
+            await self.api.answer_callback(cb_id, f"Order {order_code} -> {new_status.upper()}")
+            await self._notify_order_status(order, user_id)
+            await self._show_pending_orders(chat_id, msg_id)
+            return True
+
+        # ---- Catalog Sync & Pricing ----
+        if action == "sync" and self._can(user_id, "catalog"):
+            await self.api.answer_callback(cb_id, "Syncing SMMVault catalog...")
+            try:
+                services = await fetch_smmvault_services()
+                count = self.db.replace_services(services)
+                app_counts = self.db.get_app_counts()
+                await self.send_log(
+                    "#CATALOG_SYNCED",
+                    "bolt",
+                    self.db.get_user(user_id),
+                    [("Synced Packages", str(count)), ("Apps Categorized", str(len(app_counts)))],
+                )
+                text = premium_card(
+                    emojis,
+                    "check",
+                    "Read-Only Catalog Synced",
+                    [
+                        f"Imported <b>{count}</b> services from <code>smmvault.in</code>.",
+                        f"Auto-classified into <b>{len(app_counts)}</b> social app folders.",
+                        f"Active Margin: <b>+{self.db.get_margin_percent():g}%</b>",
+                    ],
+                )
+            except Exception as exc:
+                text = premium_card(emojis, "cross", "Catalog Sync Failed", [f"Error: <code>{esc_html(exc)}</code>"])
+            await self._send_or_edit(chat_id, msg_id, text, markup([[btn("Back", callback_data="adm:cat:orders", style="primary")]]))
+            return True
+
+        if action in ("set_margin", "set_wait", "set_mult") and self._can(user_id, "catalog"):
+            await self.api.answer_callback(cb_id)
+            prompts = {
+                "set_margin": ("Set Profit Margin %", f"Current: <b>+{self.db.get_margin_percent():g}%</b>. Send new number (e.g. <code>35</code>)."),
+                "set_wait": ("Set Order Waiting Period", f"Current: <b>{esc_html(self.db.get_waiting_period())}</b>. Send new text (e.g. <code>4-5 Hours</code>)."),
+                "set_mult": ("Set Currency Multiplier", f"Current: <b>{self.db.get_currency_multiplier():g}x</b>. Send <code>1</code> if provider is INR or <code>85</code> if USD."),
+            }
+            self.states[user_id] = {"step": f"adm_{action}"}
+            title, desc = prompts[action]
+            await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "chart", title, [desc]), markup([[btn("Cancel", callback_data="adm:cat:orders", style="danger")]]))
+            return True
+
+        # ---- Economy: Credit, Pending UPI, Stats ----
+        if action == "credit_menu" and self._can(user_id, "wallet"):
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": "adm_credit"}
+            text = premium_card(
+                emojis,
+                "wallet",
+                "Add / Cut User Balance",
+                [
+                    "Send: <code>USER_ID_OR_USERNAME AMOUNT</code>",
+                    "Examples:",
+                    "• Add ₹150: <code>123456789 150</code>",
+                    "• Cut ₹50: <code>@username -50</code>",
+                ],
+            )
+            await self._send_or_edit(chat_id, msg_id, text, markup([[btn("Cancel", callback_data="adm:cat:economy", style="danger")]]))
+            return True
+
+        if action == "pending_upi" and self._can(user_id, "wallet"):
+            await self.api.answer_callback(cb_id)
+            await self._show_pending_upi(chat_id, msg_id)
+            return True
+
+        if action in ("upi_ok", "upi_cancel") and len(parts) >= 3 and self._can(user_id, "wallet"):
+            oid = parts[2]
+            if action == "upi_ok":
+                await self.api.answer_callback(cb_id, "Approving UPI payment...")
+                await self.finalize_paid_deposit(oid, f"MANUAL_ADMIN_{user_id}", "Manual Approval")
+            else:
+                self.db.mark_deposit_status(oid, "cancelled")
+                await self.api.answer_callback(cb_id, "Deposit cancelled.")
+            await self._show_pending_upi(chat_id, msg_id)
+            return True
+
+        if action == "stats" and self._can(user_id, "wallet"):
+            await self.api.answer_callback(cb_id)
+            s = self.db.get_admin_stats()
+            text = premium_card(
+                emojis,
+                "chart",
+                "Revenue & Profit Analytics (IST)",
+                [
+                    f"Today UPI Deposits: <b>₹{s['deposits_today']:.2f}</b> ({s['deposits_today_count']} txns)",
+                    f"All-Time UPI Deposits: <b>₹{s['deposits_all']:.2f}</b> ({s['deposits_all_count']} txns)",
+                    f"Today Orders Placed: <b>{s['today_orders']}</b>",
+                    f"Completed Orders: <b>{s['completed_orders']}</b> | Pending: <b>{s['pending_orders']}</b>",
+                    f"Completed Order Revenue: <b>₹{s['revenue']:.2f}</b>",
+                    f"Net Profit Earned: <b>₹{s['profit']:.2f}</b>",
+                    f"Users Wallet Balance Total: <b>₹{s['wallets_total']:.2f}</b>",
+                ],
+            )
+            await self._send_or_edit(chat_id, msg_id, text, markup([[btn("Back", callback_data="adm:cat:economy", style="primary")]]))
+            return True
+
+        # ---- Promos ----
+        if action == "promos" and self._can(user_id, "promos"):
+            await self.api.answer_callback(cb_id)
+            await self._show_promos_menu(chat_id, msg_id)
+            return True
+
+        if action == "promo_new" and self._can(user_id, "promos"):
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": "adm_promo_new"}
+            text = premium_card(
+                emojis,
+                "gift",
+                "Create Promo / Gift Code",
+                [
+                    "Send: <code>CODE AMOUNT_INR MAX_USES</code>",
+                    "Example: <code>DIWALI50 50 100</code>",
+                ],
+            )
+            await self._send_or_edit(chat_id, msg_id, text, markup([[btn("Cancel", callback_data="adm:promos", style="danger")]]))
+            return True
+
+        if action == "promo_del" and len(parts) >= 3 and self._can(user_id, "promos"):
+            self.db.delete_promo(parts[2])
+            await self.api.answer_callback(cb_id, f"Deleted promo {parts[2]}")
+            await self._show_promos_menu(chat_id, msg_id)
+            return True
+
+        if action == "promo_cast" and len(parts) >= 3 and self._can(user_id, "promos"):
+            code = parts[2]
+            promo = self.db.get_promo(code)
+            if not promo:
+                await self.api.answer_callback(cb_id, "Promo not found.", show_alert=True)
+                return True
+            await self.api.answer_callback(cb_id, "Broadcasting promo...")
+            bot_uname = await self.api.get_bot_username()
+            deep_url = f"https://t.me/{bot_uname}?start=redeem_{code}" if bot_uname else None
+            msg_txt = premium_card(
+                emojis,
+                "gift",
+                "Exclusive Gift Code Drop!",
+                [
+                    f"Code: <code>{esc_html(code)}</code>",
+                    f"Instant Reward: <b>₹{config.fmt_num(promo['amount'])}/-</b> Wallet Credit",
+                    f"Remaining Claims: <b>{int(promo['max_uses']) - int(promo['current_uses'])}/{promo['max_uses']}</b>",
+                ],
+                footer="Tap the button below for 1-click instant credit!",
+            )
+            kb = markup([[btn("REDEEM CODE NOW", url=deep_url, style="success", emojis=emojis, icon_key="gift")]]) if deep_url else None
+            sent = await self._broadcast_raw(self.db.list_all_user_ids(), msg_txt, kb)
+            await self.send_log("#PROMO_BROADCAST", "gift", self.db.get_user(user_id), [("Code", code), ("Delivered", str(sent))])
+            await self._show_promos_menu(chat_id, msg_id, notice=f"Promo {code} broadcasted to {sent} users!")
+            return True
+
+        # ---- Referral & Welcome Gift Settings ----
+        if action == "ref_settings" and self._can(user_id, "referral"):
+            await self.api.answer_callback(cb_id)
+            await self._show_ref_settings(chat_id, msg_id)
+            return True
+
+        if action == "ref_toggle" and self._can(user_id, "referral"):
+            cur = self.db.get_int("referral_enabled", 1)
+            self.db.set_setting("referral_enabled", "0" if cur == 1 else "1")
+            await self.api.answer_callback(cb_id, "Referral status toggled.")
+            await self._show_ref_settings(chat_id, msg_id)
+            return True
+
+        if action in ("ref_bonus", "ref_vip") and self._can(user_id, "referral"):
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": f"adm_{action}"}
+            lbl = "Send new ₹ bonus per verified referral (e.g. <code>5</code>)." if action == "ref_bonus" else "Send new VIP Referral Target count (e.g. <code>10</code>)."
+            await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "crown", "Update Referral Config", [lbl]), markup([[btn("Cancel", callback_data="adm:ref_settings", style="danger")]]))
+            return True
+
+        if action == "welcome_settings" and self._can(user_id, "referral"):
+            await self.api.answer_callback(cb_id)
+            await self._show_welcome_settings(chat_id, msg_id)
+            return True
+
+        if action == "welcome_toggle" and self._can(user_id, "referral"):
+            cur = self.db.get_int("bonus_enabled", 0)
+            self.db.set_setting("bonus_enabled", "0" if cur == 1 else "1")
+            await self.api.answer_callback(cb_id, "Welcome gift toggled.")
+            await self._show_welcome_settings(chat_id, msg_id)
+            return True
+
+        if action == "welcome_amt" and self._can(user_id, "referral"):
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": "adm_welcome_amt"}
+            await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "star", "Set Welcome Gift ₹", ["Send welcome bonus ₹ amount for new verified users (e.g. <code>10</code>)."]), markup([[btn("Cancel", callback_data="adm:welcome_settings", style="danger")]]))
+            return True
+
+        # ---- Users & F-Sub ----
+        if action in ("user_lookup", "ban_prompt") and self._can(user_id, "users"):
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": f"adm_{action}"}
+            title = "User Profile Lookup" if action == "user_lookup" else "Ban / Unban User"
+            await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "user", title, ["Send User Telegram ID or <code>@username</code>."]), markup([[btn("Cancel", callback_data="adm:cat:users", style="danger")]]))
+            return True
+
+        if action == "toggle_ban" and len(parts) >= 3 and self._can(user_id, "users"):
+            target_id = int(parts[2])
+            if self.db.is_super_owner(target_id):
+                await self.api.answer_callback(cb_id, "Cannot ban Super Owner.", show_alert=True)
+                return True
+            state = self.db.toggle_ban(target_id)
+            await self.api.answer_callback(cb_id, "User Banned" if state == 1 else "User Unbanned")
+            await self.send_log("#USER_BANNED" if state == 1 else "#USER_UNBANNED", "alert", self.db.get_user(user_id), [("Target ID", str(target_id))])
+            await self._show_user_lookup_card(chat_id, msg_id, target_id)
+            return True
+
+        if action == "export_users" and self._can(user_id, "users"):
+            await self.api.answer_callback(cb_id, "Generating user list...")
+            users = self.db.list_all_users()
+            lines = [f"=== {config.BOT_NAME} USERS EXPORT ({config.full_date_ist()}) | TOTAL: {len(users)} ===", ""]
+            for idx, u in enumerate(users, 1):
+                lines.append(
+                    f"{idx}. ID: {u['user_id']} | @{u['username'] or 'none'} | {u['full_name']} | Bal: Rs.{u['balance']:.2f} | Paid: Rs.{u['total_paid_inr']:.2f} | Orders: {u['orders_count']} | Refs: {u['referrals']}"
+                )
+            await self.api.send_document_bytes(
+                chat_id,
+                "\\n".join(lines).encode("utf-8"),
+                f"users_{config.now_ist().strftime('%Y%m%d_%H%M')}.txt",
+                caption=quote(f"Exported <b>{len(users)}</b> registered users."),
+                mime_type="text/plain",
+            )
+            return True
+
+        if action == "fsub" and self._can(user_id, "fsub"):
+            await self.api.answer_callback(cb_id)
+            await self._show_fsub_manager(chat_id, msg_id)
+            return True
+
+        if action == "fsub_add" and self._can(user_id, "fsub"):
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": "adm_fsub_add"}
+            text = premium_card(
+                emojis,
+                "bolt",
+                "Add Force-Subscribe Target",
+                [
+                    "Make sure this bot is an <b>Admin</b> in the Channel/Group first!",
+                    "Then either:",
+                    "1. <b>Forward a message</b> from the channel here, OR",
+                    "2. Send <code>@username</code>, OR",
+                    "3. Send <code>-1001234567890 https://t.me/+inviteLink</code>",
+                ],
+            )
+            await self._send_or_edit(chat_id, msg_id, text, markup([[btn("Cancel", callback_data="adm:fsub", style="danger")]]))
+            return True
+
+        if action == "fsub_del" and len(parts) >= 3 and self._can(user_id, "fsub"):
+            self.db.remove_fsub_target(int(parts[2]))
+            await self.api.answer_callback(cb_id, "Removed F-Sub target.")
+            await self._show_fsub_manager(chat_id, msg_id)
+            return True
+
+        # ---- Broadcast & 3D Emojis ----
+        if action == "broadcast_menu" and self._can(user_id, "broadcast"):
+            await self.api.answer_callback(cb_id)
+            text = premium_card(
+                emojis,
+                "fire",
+                "Targeted Broadcast Center",
+                ["Choose your audience below. You can send text or a photo with caption."],
+            )
+            kb = markup([
+                [btn("All Users", callback_data="adm:bcast_aud:all", style="success", emojis=emojis, icon_key="fire")],
+                [
+                    btn("Specific Users Only", callback_data="adm:bcast_aud:only", style="primary", emojis=emojis, icon_key="user"),
+                    btn("All EXCEPT Specific", callback_data="adm:bcast_aud:except", style="danger", emojis=emojis, icon_key="alert"),
+                ],
+                [btn("Back", callback_data="adm:cat:ui", style="danger")],
+            ])
+            await self._send_or_edit(chat_id, msg_id, text, kb)
+            return True
+
+        if action == "bcast_aud" and len(parts) >= 3 and self._can(user_id, "broadcast"):
+            aud = parts[2]
+            await self.api.answer_callback(cb_id)
+            if aud == "all":
+                await self._ask_broadcast_style(chat_id, msg_id, user_id, aud, [])
+            else:
+                self.states[user_id] = {"step": "adm_bcast_ids", "audience": aud}
+                await self._send_or_edit(
+                    chat_id,
+                    msg_id,
+                    premium_card(emojis, "user", "Enter Target User IDs", ["Send comma or space-separated Telegram IDs (e.g. <code>12345 67890</code>)."]),
+                    markup([[btn("Cancel", callback_data="adm:broadcast_menu", style="danger")]]),
+                )
+            return True
+
+        if action == "bcast_style" and len(parts) >= 3 and self._can(user_id, "broadcast"):
+            style_mode = parts[2]
+            st = self.states.get(user_id, {})
+            self.states[user_id] = {
+                "step": "adm_bcast_msg",
+                "audience": st.get("audience", "all"),
+                "target_ids": st.get("target_ids", []),
+                "style": style_mode,
+            }
+            await self.api.answer_callback(cb_id)
+            await self._send_or_edit(
+                chat_id,
+                msg_id,
+                premium_card(emojis, "fire", "Send Broadcast Message", [f"Mode: <b>{style_mode.upper()}</b>", "Send text message or a photo with caption now."]),
+                markup([[btn("Cancel", callback_data="adm:broadcast_menu", style="danger")]]),
+            )
+            return True
+
+        if action == "emojis" and len(parts) >= 3 and self._can(user_id, "emojis"):
+            await self.api.answer_callback(cb_id)
+            await self._show_emoji_editor(chat_id, msg_id, int(parts[2]))
+            return True
+
+        if action == "emoji_set" and len(parts) >= 3 and self._can(user_id, "emojis"):
+            slot = parts[2]
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": "adm_emoji_set", "slot": slot}
+            await self._send_or_edit(
+                chat_id,
+                msg_id,
+                premium_card(
+                    emojis,
+                    "star",
+                    f"Set 3D Emoji: {slot}",
+                    [
+                        "Send a <b>Telegram Premium Custom Emoji</b> directly in chat, OR paste its numeric <code>custom_emoji_id</code>.",
+                        "Send <code>clear</code> to reset this slot to standard emoji.",
+                    ],
+                ),
+                markup([[btn("Cancel", callback_data="adm:emojis:0", style="danger")]]),
+            )
+            return True
+
+        if action == "emoji_reset_all" and self._can(user_id, "emojis"):
+            self.db.set_setting("emojis_json", json.dumps({k: list(v) for k, v in config.DEFAULT_EMOJIS.items()}))
+            await self.api.answer_callback(cb_id, "Reset all emoji slots to default.")
+            await self._show_emoji_editor(chat_id, msg_id, 0)
+            return True
+
+        if action == "intro_menu" and self._can(user_id, "emojis"):
+            await self.api.answer_callback(cb_id)
+            await self._show_intro_menu(chat_id, msg_id)
+            return True
+
+        if action == "intro_toggle" and self._can(user_id, "emojis"):
+            cur = self.db.get_int("start_intro_enabled", 1)
+            self.db.set_setting("start_intro_enabled", "0" if cur == 1 else "1")
+            await self.api.answer_callback(cb_id, "Toggled /start intro effect.")
+            await self._show_intro_menu(chat_id, msg_id)
+            return True
+
+        if action == "intro_set" and self._can(user_id, "emojis"):
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": "adm_intro_set"}
+            await self._send_or_edit(
+                chat_id,
+                msg_id,
+                premium_card(emojis, "crown", "Set /start Intro Effect", ["Send a <b>Sticker</b> or a <b>Custom Animated Emoji</b> to play for 2s on a user's first /start."]),
+                markup([[btn("Cancel", callback_data="adm:intro_menu", style="danger")]]),
+            )
+            return True
+
+        # ---- Logs, Logo & Backup / Memory Revive ----
+        if action in ("set_log_ch", "set_bkp_ch"):
+            req = "log_channel" if action == "set_log_ch" else "backup_channel"
+            if not self._can(user_id, req):
+                await self.api.answer_callback(cb_id, "No permission.", show_alert=True)
+                return True
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": f"adm_{action}"}
+            label = "Main Log Channel" if action == "set_log_ch" else "Dedicated Backup Channel"
+            await self._send_or_edit(
+                chat_id,
+                msg_id,
+                premium_card(
+                    emojis,
+                    "backup",
+                    f"Configure {label}",
+                    [
+                        "1. Add this bot as an <b>Admin</b> in your channel.",
+                        "2. <b>Forward any message</b> from that channel here (or send its <code>-100...</code> ID).",
+                        "Send <code>0</code> to disable.",
+                    ],
+                ),
+                markup([[btn("Cancel", callback_data="adm:cat:logs", style="danger")]]),
+            )
+            return True
+
+        if action == "logo_menu" and self._can(user_id, "log_channel"):
+            await self.api.answer_callback(cb_id)
+            await self._show_logo_menu(chat_id, msg_id)
+            return True
+
+        if action == "logo_toggle" and self._can(user_id, "log_channel"):
+            cur = self.db.get_int("brand_logo_enabled", 1)
+            self.db.set_setting("brand_logo_enabled", "0" if cur == 1 else "1")
+            await self.api.answer_callback(cb_id, "Brand Logo display toggled.")
+            await self._show_logo_menu(chat_id, msg_id)
+            return True
+
+        if action == "logo_upload" and self._can(user_id, "log_channel"):
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": "adm_logo_upload"}
+            await self._send_or_edit(
+                chat_id,
+                msg_id,
+                premium_card(emojis, "star", "Upload Receipt Brand Logo", ["Send a square Photo now. It will be cropped into a crisp circle on every PNG/PDF payment receipt."]),
+                markup([[btn("Cancel", callback_data="adm:logo_menu", style="danger")]]),
+            )
+            return True
+
+        if action == "auto_bkp" and self._can(user_id, "backup_channel"):
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": "adm_auto_bkp"}
+            await self._send_or_edit(
+                chat_id,
+                msg_id,
+                premium_card(emojis, "clock", "Auto-Backup Interval", [f"Current: <b>{self.db.get_int('auto_backup_mins', 0)}</b> mins.", "Send interval in minutes (e.g. <code>60</code> for hourly, or <code>0</code> to disable)."]),
+                markup([[btn("Cancel", callback_data="adm:cat:logs", style="danger")]]),
+            )
+            return True
+
+        if action == "get_memory" and self._can(user_id, "backup_channel"):
+            await self.api.answer_callback(cb_id, "Exporting full bot memory...")
+            raw, counts = export_full_memory_json(self.db)
+            fname = f"SMM_MEMORY_{config.now_ist().strftime('%Y%m%d_%H%M')}.json"
+            cap = premium_card(
+                emojis,
+                "backup",
+                "Full Memory Backup (.json)",
+                [
+                    f"Users: <b>{counts.get('users', 0)}</b> | Orders: <b>{counts.get('orders', 0)}</b>",
+                    f"Deposits: <b>{counts.get('deposits', 0)}</b> | Services: <b>{counts.get('services_cache', 0)}</b>",
+                    f"Admins: <b>{counts.get('admins', 0)}</b> | Promos: <b>{counts.get('promo_codes', 0)}</b>",
+                ],
+                footer="Upload this file in Revive Memory anytime to restore the entire bot.",
+            )
+            await self.api.send_document_bytes(chat_id, raw, fname, caption=cap, mime_type="application/json")
+            bkp_ch = self.db.get_int("backup_channel_id", 0)
+            if bkp_ch and bkp_ch != chat_id:
+                try:
+                    await self.api.send_document_bytes(bkp_ch, raw, fname, caption=cap, mime_type="application/json")
+                except Exception:
+                    pass
+            return True
+
+        if action == "revive_memory" and self._can(user_id, "backup_channel"):
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": "adm_revive_memory"}
+            await self._send_or_edit(
+                chat_id,
+                msg_id,
+                premium_card(
+                    emojis,
+                    "bolt",
+                    "Revive Full Bot Memory",
+                    ["Upload your previously exported <code>.json</code> backup file now.", "All users, wallets, orders, admins, F-Sub, promos, emojis & Brand Logo will be restored immediately."],
+                ),
+                markup([[btn("Cancel", callback_data="adm:cat:logs", style="danger")]]),
+            )
+            return True
+
+        # ---- Super Owner: Split-Power Admins, Transfer Ownership, Factory Wipe ----
+        if action == "admins_list" and self.db.is_super_owner(user_id):
+            await self.api.answer_callback(cb_id)
+            await self._show_admins_manager(chat_id, msg_id)
+            return True
+
+        if action == "admin_add" and self.db.is_super_owner(user_id):
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": "adm_add_admin"}
+            await self._send_or_edit(
+                chat_id,
+                msg_id,
+                premium_card(emojis, "admin", "Add New Admin", ["Send the Telegram User ID or <code>@username</code> of the user you want to promote."]),
+                markup([[btn("Cancel", callback_data="adm:admins_list", style="danger")]]),
+            )
+            return True
+
+        if action == "admin_edit" and len(parts) >= 3 and self.db.is_super_owner(user_id):
+            target_id = int(parts[2])
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": "adm_powers_edit", "target_id": target_id, "powers": set(self.db.get_admin_powers(target_id))}
+            await self._show_admin_powers_grid(chat_id, msg_id, user_id, target_id)
+            return True
+
+        if action == "pow_tog" and len(parts) >= 3 and self.db.is_super_owner(user_id):
+            st = self.states.get(user_id)
+            if not st or st.get("step") != "adm_powers_edit":
+                await self.api.answer_callback(cb_id, "Session expired.")
+                return True
+            key = parts[2]
+            powers: set[str] = st["powers"]
+            if key == "ALL":
+                powers = {p[0] for p in config.ALL_ADMIN_POWERS}
+            elif key == "NONE":
+                powers = set()
+            elif key in powers:
+                powers.remove(key)
+            else:
+                powers.add(key)
+            st["powers"] = powers
+            await self.api.answer_callback(cb_id)
+            await self._show_admin_powers_grid(chat_id, msg_id, user_id, int(st["target_id"]))
+            return True
+
+        if action == "pow_save" and self.db.is_super_owner(user_id):
+            st = self.states.pop(user_id, None)
+            if not st or st.get("step") != "adm_powers_edit":
+                await self.api.answer_callback(cb_id, "Session expired.")
+                return True
+            target_id = int(st["target_id"])
+            plist = sorted(st["powers"])
+            self.db.upsert_admin(target_id, plist, user_id)
+            await self.api.answer_callback(cb_id, "Admin powers saved!")
+            await self.send_log("#ADMIN_UPDATED", "admin", self.db.get_user(user_id), [("Admin ID", str(target_id)), ("Powers", ", ".join(plist) or "None")])
+            await self._show_admins_manager(chat_id, msg_id)
+            return True
+
+        if action == "admin_del" and len(parts) >= 3 and self.db.is_super_owner(user_id):
+            target_id = int(parts[2])
+            self.db.remove_admin(target_id)
+            await self.api.answer_callback(cb_id, "Admin removed.")
+            await self.send_log("#ADMIN_REMOVED", "alert", self.db.get_user(user_id), [("Removed Admin ID", str(target_id))])
+            await self._show_admins_manager(chat_id, msg_id)
+            return True
+
+        if action == "transfer_owner" and self.db.is_super_owner(user_id):
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": "adm_transfer_owner"}
+            await self._send_or_edit(
+                chat_id,
+                msg_id,
+                premium_card(emojis, "crown", "Transfer Super Ownership", ["Send the numeric Telegram User ID of the new Super Owner.", "You will lose Super Owner privileges once confirmed."]),
+                markup([[btn("Cancel", callback_data="adm:cat:owner", style="danger")]]),
+            )
+            return True
+
+        if action == "wipe_start" and self.db.is_super_owner(user_id):
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": "adm_wipe_pin", "pin": ""}
+            await self._show_wipe_numpad(chat_id, msg_id, "")
+            return True
+
+        if action == "wipe_pad" and len(parts) >= 3 and self.db.is_super_owner(user_id):
+            key = parts[2]
+            st = self.states.get(user_id)
+            if not st or st.get("step") != "adm_wipe_pin":
+                await self.api.answer_callback(cb_id, "Expired.")
+                return True
+            pin = str(st.get("pin", ""))
+            if key == "clear":
+                pin = ""
+            elif key == "submit":
+                if pin != config.SECRET_ADMIN_CODE:
+                    st["pin"] = ""
+                    await self.api.answer_callback(cb_id, "Wrong Secret Admin Code!", show_alert=True)
+                    await self._show_wipe_numpad(chat_id, msg_id, "")
+                    return True
+                await self.api.answer_callback(cb_id, "Code verified! Taking safety backup & wiping...")
+                self.states.pop(user_id, None)
+                raw, _ = export_full_memory_json(self.db)
+                bkp_ch = self.db.get_int("backup_channel_id", 0) or self.db.get_int("log_channel_id", 0) or chat_id
+                try:
+                    await self.api.send_document_bytes(bkp_ch, raw, "PRE_WIPE_SAFETY_BACKUP.json", caption=quote("Automatic pre-wipe safety backup."), mime_type="application/json")
+                except Exception:
+                    pass
+                for tbl in ("users", "fsub_targets", "promo_codes", "promo_claims", "deposits", "orders"):
+                    self.db.conn.execute(f"DELETE FROM {tbl}")
+                self.db.conn.commit()
+                await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "check", "Factory Wipe Completed", ["Safety backup exported and operational tables cleared."]), markup([[btn("Admin Room", callback_data="adm:home", style="primary")]]))
+                return True
+            elif key.isdigit() and len(pin) < 8:
+                pin += key
+            st["pin"] = pin
+            await self.api.answer_callback(cb_id)
+            await self._show_wipe_numpad(chat_id, msg_id, pin)
+            return True
+
+        if action == "reply_ticket" and len(parts) >= 3:
+            target_uid = int(parts[2])
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": "adm_reply_ticket", "target_uid": target_uid}
+            await self.api.send_message(
+                chat_id,
+                premium_card(emojis, "support", f"Reply to User #{target_uid}", ["Send your reply message now and it will be delivered directly to the user."]),
+                reply_markup=markup([[btn("Cancel", callback_data="adm:home", style="danger")]]),
+            )
+            return True
+
+        await self.api.answer_callback(cb_id)
+        return True
+
+    # ==================== ADMIN TEXT / DOCUMENT / PHOTO INPUT HANDLER ====================
+    async def handle_admin_input(self, message: dict[str, Any], user_id: int, chat_id: int) -> bool:
+        st = self.states.get(user_id)
+        if not st or not str(st.get("step", "")).startswith("adm_"):
+            return False
+        step = st["step"]
+        text = (message.get("text") or "").strip()
+        emojis = self.db.get_emojis()
+
+        if step == "adm_stop_reason" and text:
+            self.states.pop(user_id, None)
+            await self._execute_service_stop(chat_id, user_id, None, text)
+            return True
+
+        if step == "adm_set_margin":
+            try:
+                val = float(text)
+                assert 0.0 <= val <= 500.0
+            except Exception:
+                await self.api.send_message(chat_id, quote("Enter a valid percentage between 0 and 500."))
+                return True
+            self.db.set_setting("margin_percent", val)
+            self.states.pop(user_id, None)
+            await self.send_log("#MARGIN_UPDATED", "chart", self.db.get_user(user_id), [("New Margin", f"+{val:g}%")])
+            await self.api.send_message(chat_id, premium_card(emojis, "check", "Profit Margin Updated", [f"All SMM rates now include <b>+{val:g}%</b> profit margin."]), reply_markup=markup([[btn("Orders & Catalog", callback_data="adm:cat:orders", style="primary")]]))
+            return True
+
+        if step == "adm_set_wait" and text:
+            self.db.set_setting("waiting_period", text)
+            self.states.pop(user_id, None)
+            await self.api.send_message(chat_id, premium_card(emojis, "check", "Waiting Period Updated", [f"New order confirmation wait window: <b>{esc_html(text)}</b>"]), reply_markup=markup([[btn("Orders & Catalog", callback_data="adm:cat:orders", style="primary")]]))
+            return True
+
+        if step == "adm_set_mult":
+            try:
+                val = float(text)
+                assert 0.01 <= val <= 500.0
+            except Exception:
+                await self.api.send_message(chat_id, quote("Send a valid multiplier like 1 or 85."))
+                return True
+            self.db.set_setting("currency_multiplier", val)
+            self.states.pop(user_id, None)
+            await self.api.send_message(chat_id, premium_card(emojis, "check", "Multiplier Updated", [f"Currency multiplier set to <b>{val:g}x</b>."]), reply_markup=markup([[btn("Orders & Catalog", callback_data="adm:cat:orders", style="primary")]]))
+            return True
+
+        if step == "adm_credit":
+            pieces = text.split()
+            if len(pieces) != 2:
+                await self.api.send_message(chat_id, quote("Format: <code>USER_ID_OR_USERNAME AMOUNT</code> (e.g. <code>123456 100</code>)"))
+                return True
+            target = self.db.find_user_by_query(pieces[0])
+            if not target:
+                await self.api.send_message(chat_id, quote("User not found in database."))
+                return True
+            try:
+                delta = float(pieces[1])
+            except Exception:
+                await self.api.send_message(chat_id, quote("Invalid numeric amount."))
+                return True
+            new_bal = self.db.adjust_balance(int(target["user_id"]), delta)
+            self.states.pop(user_id, None)
+            action_word = "Added" if delta >= 0 else "Deducted"
+            await self.send_log("#CREDIT_MODIFIED", "wallet", self.db.get_user(user_id), [("Target User", f"{target['user_id']} ({self._u_label(target)})"), ("Change", f"{delta:+.2f} INR"), ("New Balance", f"₹{new_bal:.2f}")])
+            try:
+                await self.api.send_message(int(target["user_id"]), premium_card(emojis, "wallet", "Wallet Balance Updated", [f"Admin {action_word.lower()}: <b>₹{abs(delta):.2f}</b>", f"Current Balance: <b>₹{new_bal:.2f}</b>"]))
+            except Exception:
+                pass
+            await self.api.send_message(chat_id, premium_card(emojis, "check", f"Balance {action_word}", [f"User: <b>{esc_html(self._u_label(target))}</b> (<code>{target['user_id']}</code>)", f"Change: <b>{delta:+.2f} INR</b>", f"New Balance: <b>₹{new_bal:.2f}</b>"]), reply_markup=markup([[btn("Economy Menu", callback_data="adm:cat:economy", style="primary")]]))
+            return True
+
+        if step == "adm_promo_new":
+            pieces = text.split()
+            if len(pieces) != 3:
+                await self.api.send_message(chat_id, quote("Format: <code>CODE AMOUNT MAX_USES</code> (e.g. <code>BONUS25 25 50</code>)"))
+                return True
+            try:
+                code = pieces[0].upper()
+                amt = float(pieces[1])
+                uses = int(pieces[2])
+                assert amt > 0 and uses > 0
+            except Exception:
+                await self.api.send_message(chat_id, quote("Invalid promo parameters."))
+                return True
+            self.db.create_promo(code, amt, uses, user_id)
+            self.states.pop(user_id, None)
+            await self.send_log("#PROMO_CREATED", "gift", self.db.get_user(user_id), [("Code", code), ("Amount", f"₹{amt:.2f}"), ("Max Uses", str(uses))])
+            await self._show_promos_menu(chat_id, None, notice=f"Created promo {code} (₹{amt:g} x {uses})")
+            return True
+
+        if step in ("adm_ref_bonus", "adm_ref_vip", "adm_welcome_amt"):
+            try:
+                val = float(text)
+                assert val >= 0
+            except Exception:
+                await self.api.send_message(chat_id, quote("Enter a valid non-negative number."))
+                return True
+            self.states.pop(user_id, None)
+            if step == "adm_ref_bonus":
+                self.db.set_setting("ref_bonus", val)
+                await self._show_ref_settings(chat_id, None)
+            elif step == "adm_ref_vip":
+                self.db.set_setting("vip_ref_target", max(1, int(val)))
+                await self._show_ref_settings(chat_id, None)
+            else:
+                self.db.set_setting("welcome_bonus", val)
+                await self._show_welcome_settings(chat_id, None)
+            return True
+
+        if step in ("adm_user_lookup", "adm_ban_prompt"):
+            target = self.db.find_user_by_query(text)
+            self.states.pop(user_id, None)
+            if not target:
+                await self.api.send_message(chat_id, quote("User not found."), reply_markup=markup([[btn("Back", callback_data="adm:cat:users", style="primary")]]))
+                return True
+            if step == "adm_ban_prompt" and not self.db.is_super_owner(int(target["user_id"])):
+                new_st = self.db.toggle_ban(int(target["user_id"]))
+                await self.send_log("#USER_BANNED" if new_st == 1 else "#USER_UNBANNED", "alert", self.db.get_user(user_id), [("Target ID", str(target["user_id"]))])
+            await self._show_user_lookup_card(chat_id, None, int(target["user_id"]))
+            return True
+
+        if step == "adm_fsub_add":
+            fwd = message.get("forward_from_chat")
+            chat_ident = ""
+            invite_url = ""
+            title = "Channel"
+            target_type = "channel"
+            visibility = "public"
+            if fwd and fwd.get("id"):
+                chat_ident = str(fwd["id"])
+                title = str(fwd.get("title") or "Channel")
+                target_type = "group" if fwd.get("type") in ("group", "supergroup") else "channel"
+                if fwd.get("username"):
+                    invite_url = f"https://t.me/{fwd['username']}"
+                else:
+                    visibility = "private"
+                    try:
+                        invite_url = await self.api.export_chat_invite_link(chat_ident)
+                    except Exception:
+                        invite_url = ""
+            else:
+                pieces = text.split()
+                if not pieces:
+                    return True
+                raw_id = pieces[0]
+                if raw_id.startswith("https://t.me/") and not raw_id.startswith("https://t.me/+"):
+                    raw_id = "@" + raw_id.split("t.me/", 1)[1].strip("/").split("/")[0]
+                chat_ident = raw_id
+                invite_url = pieces[1] if len(pieces) > 1 else ""
+                try:
+                    info = await self.api.get_chat(chat_ident)
+                    title = str(info.get("title") or chat_ident)
+                    target_type = "group" if info.get("type") in ("group", "supergroup") else "channel"
+                    if info.get("username"):
+                        invite_url = invite_url or f"https://t.me/{info['username']}"
+                    else:
+                        visibility = "private"
+                        if not invite_url:
+                            invite_url = info.get("invite_link") or await self.api.export_chat_invite_link(chat_ident)
+                except Exception as exc:
+                    await self.api.send_message(chat_id, quote(f"Could not verify chat (make bot Admin first): <code>{esc_html(exc)}</code>"))
+                    return True
+
+            if not invite_url:
+                await self.api.send_message(chat_id, quote("For private channels, send: <code>-1001234567890 https://t.me/+inviteLink</code>"))
+                return True
+            self.db.add_fsub_target(target_type, visibility, title, chat_ident, invite_url)
+            self.states.pop(user_id, None)
+            await self._show_fsub_manager(chat_id, None)
+            return True
+
+        if step == "adm_bcast_ids":
+            ids = [int(tok) for tok in text.replace(",", " ").split() if tok.isdigit()]
+            if not ids:
+                await self.api.send_message(chat_id, quote("Send at least one numeric Telegram User ID."))
+                return True
+            await self._ask_broadcast_style(chat_id, None, user_id, st.get("audience", "only"), ids)
+            return True
+
+        if step == "adm_bcast_msg":
+            self.states.pop(user_id, None)
+            all_ids = self.db.list_all_user_ids()
+            aud = st.get("audience", "all")
+            tids = set(st.get("target_ids", []))
+            if aud == "only":
+                recipients = list(tids)
+            elif aud == "except":
+                recipients = [uid for uid in all_ids if uid not in tids]
+            else:
+                recipients = all_ids
+            style_mode = st.get("style", "quoted")
+            photos = message.get("photo")
+            if photos:
+                file_id = photos[-1]["file_id"]
+                cap_raw = message.get("caption") or ""
+                cap = premium_card(emojis, "fire", f"{config.BOT_NAME} Announcement", [esc_html(cap_raw)]) if (style_mode == "quoted" and cap_raw) else esc_html(cap_raw)
+                sent = await self._broadcast_raw(recipients, cap, photo_file_id=file_id)
+            else:
+                body = premium_card(emojis, "fire", f"{config.BOT_NAME} Announcement", [esc_html(text)]) if style_mode == "quoted" else esc_html(text)
+                sent = await self._broadcast_raw(recipients, body)
+            await self.send_log("#BROADCAST_SENT", "fire", self.db.get_user(user_id), [("Audience", aud), ("Delivered", f"{sent}/{len(recipients)}")])
+            await self.api.send_message(chat_id, premium_card(emojis, "check", "Broadcast Completed", [f"Delivered to <b>{sent}</b> / {len(recipients)} users."]), reply_markup=markup([[btn("Admin Room", callback_data="adm:home", style="primary")]]))
+            return True
+
+        if step == "adm_emoji_set":
+            slot = st["slot"]
+            self.states.pop(user_id, None)
+            if text.lower() == "clear":
+                self.db.set_emoji_id(slot, "")
+            else:
+                custom_id = ""
+                for ent in message.get("entities", []):
+                    if ent.get("type") == "custom_emoji" and ent.get("custom_emoji_id"):
+                        custom_id = str(ent["custom_emoji_id"])
+                        break
+                if not custom_id and text.isdigit():
+                    custom_id = text
+                if not custom_id:
+                    await self.api.send_message(chat_id, quote("No custom emoji ID detected. Send a Premium Emoji or numeric ID."))
+                    return True
+                self.db.set_emoji_id(slot, custom_id)
+            await self._show_emoji_editor(chat_id, None, 0)
+            return True
+
+        if step == "adm_intro_set":
+            self.states.pop(user_id, None)
+            if message.get("sticker"):
+                self.db.set_setting("start_intro_sticker_id", message["sticker"]["file_id"])
+                self.db.set_setting("start_intro_emoji", "")
+            else:
+                cid = ""
+                for ent in message.get("entities", []):
+                    if ent.get("type") == "custom_emoji" and ent.get("custom_emoji_id"):
+                        cid = str(ent["custom_emoji_id"])
+                        break
+                if cid:
+                    self.db.set_setting("start_intro_emoji", f'<tg-emoji emoji-id="{cid}">✨</tg-emoji>')
+                    self.db.set_setting("start_intro_sticker_id", "")
+                elif text:
+                    self.db.set_setting("start_intro_emoji", esc_html(text[:8]))
+                    self.db.set_setting("start_intro_sticker_id", "")
+            await self._show_intro_menu(chat_id, None)
+            return True
+
+        if step in ("adm_set_log_ch", "adm_set_bkp_ch"):
+            is_log = step == "adm_set_log_ch"
+            id_key = "log_channel_id" if is_log else "backup_channel_id"
+            title_key = "log_channel_title" if is_log else "backup_channel_title"
+            self.states.pop(user_id, None)
+            if text == "0":
+                self.db.set_setting(id_key, "0")
+                self.db.set_setting(title_key, "Not Configured")
+                await self.show_admin_category(chat_id, user_id, "logs")
+                return True
+            fwd = message.get("forward_from_chat")
+            ch_id = int(fwd["id"]) if (fwd and fwd.get("id")) else (int(text) if text.lstrip("-").isdigit() else 0)
+            if not ch_id:
+                await self.api.send_message(chat_id, quote("Forward a message from the channel or send its numeric <code>-100...</code> ID."))
+                return True
+            try:
+                info = await self.api.get_chat(ch_id)
+                title = str(info.get("title") or ch_id)
+                await self.api.send_message(ch_id, premium_card(emojis, "check", f"{config.BOT_NAME} Channel Linked", [f"Role: <b>{'Main Log Channel' if is_log else 'Dedicated Backup Channel'}</b>", f"Linked by: <code>{user_id}</code>"]))
+            except Exception as exc:
+                await self.api.send_message(chat_id, quote(f"Cannot post to channel (add bot as Admin first): <code>{esc_html(exc)}</code>"))
+                return True
+            self.db.set_setting(id_key, str(ch_id))
+            self.db.set_setting(title_key, title)
+            await self.show_admin_category(chat_id, user_id, "logs")
+            return True
+
+        if step == "adm_logo_upload":
+            photos = message.get("photo")
+            if not photos:
+                await self.api.send_message(chat_id, quote("Please send a Photo image for the Brand Logo."))
+                return True
+            raw = await self.api.download_file_bytes(photos[-1]["file_id"])
+            with open(config.BRAND_LOGO_PATH, "wb") as lf:
+                lf.write(raw)
+            self.db.set_setting("brand_logo_enabled", "1")
+            self.states.pop(user_id, None)
+            await self._show_logo_menu(chat_id, None)
+            return True
+
+        if step == "adm_auto_bkp":
+            try:
+                mins = int(text)
+                assert 0 <= mins <= 10080
+            except Exception:
+                await self.api.send_message(chat_id, quote("Send minutes between 0 (off) and 10080."))
+                return True
+            self.db.set_setting("auto_backup_mins", str(mins))
+            self.states.pop(user_id, None)
+            await self.show_admin_category(chat_id, user_id, "logs")
+            return True
+
+        if step == "adm_revive_memory":
+            doc = message.get("document")
+            if not doc or not str(doc.get("file_name", "")).lower().endswith(".json"):
+                await self.api.send_message(chat_id, quote("Please upload a valid <code>.json</code> memory backup file."))
+                return True
+            self.states.pop(user_id, None)
+            try:
+                raw = await self.api.download_file_bytes(doc["file_id"])
+                counts = restore_full_memory_json(self.db, raw)
+                await self.send_log("#MEMORY_REVIVED", "bolt", self.db.get_user(user_id), [("Users", str(counts.get("users", 0))), ("Orders", str(counts.get("orders", 0)))])
+                await self.api.send_message(
+                    chat_id,
+                    premium_card(
+                        emojis,
+                        "check",
+                        "Memory Revived Successfully!",
+                        [
+                            f"Users Restored: <b>{counts.get('users', 0)}</b>",
+                            f"Orders Restored: <b>{counts.get('orders', 0)}</b>",
+                            f"Deposits Restored: <b>{counts.get('deposits', 0)}</b>",
+                            f"Services Restored: <b>{counts.get('services_cache', 0)}</b>",
+                            f"Admins Restored: <b>{counts.get('admins', 0)}</b>",
+                        ],
+                    ),
+                    reply_markup=markup([[btn("Admin Room", callback_data="adm:home", style="primary")]]),
+                )
+            except Exception as exc:
+                await self.api.send_message(chat_id, quote(f"Memory revive failed: <code>{esc_html(exc)}</code>"))
+            return True
+
+        if step == "adm_add_admin" and self.db.is_super_owner(user_id):
+            target = self.db.find_user_by_query(text)
+            if target:
+                tid = int(target["user_id"])
+            elif text.isdigit():
+                tid = int(text)
+            else:
+                await self.api.send_message(chat_id, quote("Send a valid numeric User ID or known @username."))
+                return True
+            self.states[user_id] = {"step": "adm_powers_edit", "target_id": tid, "powers": set(self.db.get_admin_powers(tid) or ["orders", "catalog"])}
+            await self._show_admin_powers_grid(chat_id, None, user_id, tid)
+            return True
+
+        if step == "adm_transfer_owner" and self.db.is_super_owner(user_id):
+            if not text.isdigit():
+                await self.api.send_message(chat_id, quote("Send a numeric Telegram User ID."))
+                return True
+            new_owner = int(text)
+            self.db.set_setting("super_owner_id", str(new_owner))
+            self.db.upsert_admin(new_owner, [p[0] for p in config.ALL_ADMIN_POWERS], user_id)
+            self.states.pop(user_id, None)
+            await self.send_log("#OWNERSHIP_TRANSFERRED", "crown", self.db.get_user(user_id), [("New Super Owner", str(new_owner))])
+            await self.api.send_message(chat_id, premium_card(emojis, "crown", "Ownership Transferred", [f"New Super Owner ID: <code>{new_owner}</code>"]))
+            return True
+
+        if step == "adm_reply_ticket":
+            target_uid = int(st["target_uid"])
+            self.states.pop(user_id, None)
+            try:
+                await self.api.send_message(target_uid, premium_card(emojis, "support", "Support Reply from Admin", [esc_html(text)]))
+                await self.api.send_message(chat_id, quote(f"Reply delivered to User <code>{target_uid}</code>."))
+            except Exception as exc:
+                await self.api.send_message(chat_id, quote(f"Failed to send reply: <code>{esc_html(exc)}</code>"))
+            return True
+
+        return False
+
+    # ==================== ADMIN VIEW HELPERS ====================
+    async def _execute_service_stop(self, chat_id: int, user_id: int, msg_id: int | None, reason: str) -> None:
+        emojis = self.db.get_emojis()
+        self.db.set_setting("service_stopped", "1")
+        notice = premium_card(emojis, "alert", f"{config.BOT_NAME} — Maintenance Notice", [esc_html(reason)], footer=f"Support: @{self.db.get_owner_username()}")
+        sent = await self._broadcast_raw(self.db.list_all_user_ids(), notice)
+        await self.send_log("#BOT_SERVICES_STOPPED", "alert", self.db.get_user(user_id), [("Reason", reason), ("Notified", str(sent))])
+        await self.show_admin_home(chat_id, user_id, msg_id)
+
+    async def _broadcast_raw(
+        self,
+        user_ids: list[int],
+        text: str,
+        reply_markup: dict[str, Any] | None = None,
+        photo_file_id: str | None = None,
+    ) -> int:
+        sent = 0
+        for uid in user_ids:
+            try:
+                if photo_file_id:
+                    await self.api.send_photo(uid, photo_file_id, text, reply_markup=reply_markup)
+                else:
+                    await self.api.send_message(uid, text, reply_markup=reply_markup)
+                sent += 1
+                await asyncio.sleep(0.05)
+            except Exception:
+                continue
+        return sent
+
+    async def _show_pending_orders(self, chat_id: int, msg_id: int | None) -> None:
+        emojis = self.db.get_emojis()
+        orders = self.db.list_pending_orders(6)
+        if not orders:
+            text = premium_card(emojis, "check", "Pending Manual Queue", ["All manual orders are cleared!"])
+            await self._send_or_edit(chat_id, msg_id, text, markup([[btn("Back", callback_data="adm:cat:orders", style="primary")]]))
+            return
+        lines: list[str] = []
+        rows: list[list[dict[str, Any]]] = []
+        for o in orders:
+            lines.append(
+                f"<b>#{o['order_code']}</b> [{o['status'].upper()}] | Svc <code>#{o['service_id']}</code>\\n"
+                f"{esc_html(o['service_name'][:48])}\\n"
+                f"Qty: <b>{o['quantity']:,}</b> | Paid: <b>₹{o['charged_amount']:.2f}</b> | Profit: <b>₹{o['profit']:.2f}</b>\\n"
+                f"Link: <code>{esc_html(o['link'])}</code>"
+            )
+            rows.append([
+                btn(f"{o['order_code']} Process", callback_data=f"adm:ord:{o['order_code']}:processing", style="primary", emojis=emojis, icon_key="clock"),
+                btn("Done", callback_data=f"adm:ord:{o['order_code']}:completed", style="success", emojis=emojis, icon_key="check"),
+                btn("Refund", callback_data=f"adm:ord:{o['order_code']}:refunded", style="danger", emojis=emojis, icon_key="cross"),
+            ])
+        rows.append([btn("Back", callback_data="adm:cat:orders", style="danger")])
+        await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "clock", f"Pending Orders ({len(orders)})", ["\\n\\n".join(lines)]), markup(rows))
+
+    async def _notify_order_status(self, order: dict[str, Any], admin_id: int) -> None:
+        emojis = self.db.get_emojis()
+        st = order["status"]
+        tag = f"#ORDER_{st.upper()}"
+        await self.send_log(
+            tag,
+            "check" if st == "completed" else ("cross" if st == "refunded" else "clock"),
+            self.db.get_user(admin_id),
+            [
+                ("Order Code", order["order_code"]),
+                ("Customer ID", str(order["user_id"])),
+                ("Service", f"#{order['service_id']} {order['service_name'][:45]}"),
+                ("Qty / Paid", f"{order['quantity']:,} / ₹{order['charged_amount']:.2f}"),
+            ],
+        )
+        if st == "processing":
+            msg = premium_card(emojis, "bolt", f"Order #{order['order_code']} Processing", [f"Service: <b>{esc_html(order['service_name'])}</b>", f"Quantity: <b>{order['quantity']:,}</b>", "Your order is now actively being fulfilled by our team."])
+        elif st == "completed":
+            msg = premium_card(emojis, "check", f"Order #{order['order_code']} Completed!", [f"Service: <b>{esc_html(order['service_name'])}</b>", f"Quantity: <b>{order['quantity']:,}</b>", "Delivery is complete. Thank you for ordering with us!"])
+        else:
+            bal = self.db.get_user(int(order["user_id"]))["balance"]
+            msg = premium_card(emojis, "cross", f"Order #{order['order_code']} Refunded", [f"Refunded: <b>₹{order['charged_amount']:.2f}</b> to your wallet.", f"Updated Balance: <b>₹{bal:.2f}</b>"])
+        try:
+            await self.api.send_message(int(order["user_id"]), msg)
+        except Exception:
+            pass
+
+    async def _show_pending_upi(self, chat_id: int, msg_id: int | None) -> None:
+        emojis = self.db.get_emojis()
+        deps = self.db.list_pending_deposits(6)
+        if not deps:
+            await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "check", "Pending UPI Payments", ["No pending UPI transactions right now."]), markup([[btn("Back", callback_data="adm:cat:economy", style="primary")]]))
+            return
+        lines = [f"• <code>{d['order_id']}</code> | User <code>{d['user_id']}</code> | <b>₹{d['amount']:.2f}</b>" for d in deps]
+        rows = [
+            [
+                btn(f"Approve ₹{config.fmt_num(d['amount'])} ({d['order_id'][-6:]})", callback_data=f"adm:upi_ok:{d['order_id']}", style="success", emojis=emojis, icon_key="check"),
+                btn("Cancel", callback_data=f"adm:upi_cancel:{d['order_id']}", style="danger", emojis=emojis, icon_key="cross"),
+            ]
+            for d in deps
+        ]
+        rows.append([btn("Back", callback_data="adm:cat:economy", style="primary")])
+        await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "clock", f"Pending UPI Requests ({len(deps)})", lines), markup(rows))
+
+    async def _show_promos_menu(self, chat_id: int, msg_id: int | None, notice: str = "") -> None:
+        emojis = self.db.get_emojis()
+        promos = self.db.list_promos(8)
+        lines = [f"<b>{esc_html(notice)}</b>"] if notice else []
+        rows: list[list[dict[str, Any]]] = [[btn("Create New Promo Code", callback_data="adm:promo_new", style="success", emojis=emojis, icon_key="gift")]]
+        if not promos:
+            lines.append("No promo codes created yet.")
+        else:
+            for p in promos:
+                lines.append(f"• <code>{p['code']}</code> — <b>₹{config.fmt_num(p['amount'])}</b> ({p['current_uses']}/{p['max_uses']} used)")
+                rows.append([
+                    btn(f"Broadcast {p['code']}", callback_data=f"adm:promo_cast:{p['code']}", style="primary", emojis=emojis, icon_key="fire"),
+                    btn("Delete", callback_data=f"adm:promo_del:{p['code']}", style="danger", emojis=emojis, icon_key="cross"),
+                ])
+        rows.append([btn("Back", callback_data="adm:cat:economy", style="danger")])
+        await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "gift", "Promo / Gift Codes", lines), markup(rows))
+
+    async def _show_ref_settings(self, chat_id: int, msg_id: int | None) -> None:
+        emojis = self.db.get_emojis()
+        on = self.db.get_int("referral_enabled", 1) == 1
+        text = premium_card(
+            emojis,
+            "crown",
+            "Referral & VIP System",
+            [
+                f"Status: <b>{'ENABLED' if on else 'DISABLED'}</b>",
+                f"Bonus per Verified Referral: <b>₹{self.db.get_float('ref_bonus', 5.0):g}</b>",
+                f"VIP Badge Target: <b>{self.db.get_int('vip_ref_target', 10)} Referrals</b>",
+            ],
+        )
+        kb = markup([
+            [btn("Disable Referral" if on else "Enable Referral", callback_data="adm:ref_toggle", style="danger" if on else "success")],
+            [
+                btn("Set Ref Bonus ₹", callback_data="adm:ref_bonus", style="primary", emojis=emojis, icon_key="wallet"),
+                btn("Set VIP Target", callback_data="adm:ref_vip", style="primary", emojis=emojis, icon_key="crown"),
+            ],
+            [btn("Back", callback_data="adm:cat:economy", style="danger")],
+        ])
+        await self._send_or_edit(chat_id, msg_id, text, kb)
+
+    async def _show_welcome_settings(self, chat_id: int, msg_id: int | None) -> None:
+        emojis = self.db.get_emojis()
+        on = self.db.get_int("bonus_enabled", 0) == 1
+        text = premium_card(emojis, "star", "New User Welcome Gift", [f"Status: <b>{'ENABLED' if on else 'DISABLED'}</b>", f"Amount: <b>₹{self.db.get_float('welcome_bonus', 0.0):g}</b>"])
+        kb = markup([
+            [btn("Disable Welcome Gift" if on else "Enable Welcome Gift", callback_data="adm:welcome_toggle", style="danger" if on else "success")],
+            [btn("Set Gift Amount ₹", callback_data="adm:welcome_amt", style="primary", emojis=emojis, icon_key="gift")],
+            [btn("Back", callback_data="adm:cat:economy", style="danger")],
+        ])
+        await self._send_or_edit(chat_id, msg_id, text, kb)
+
+    async def _show_user_lookup_card(self, chat_id: int, msg_id: int | None, target_id: int) -> None:
+        emojis = self.db.get_emojis()
+        u = self.db.get_user(target_id)
+        vip_goal = self.db.get_int("vip_ref_target", 10)
+        bar, pct = make_progress_bar(int(u["referrals"]), vip_goal)
+        banned = int(u.get("banned", 0)) == 1
+        text = premium_card(
+            emojis,
+            "user",
+            f"User Profile — #{u['user_id']}",
+            [
+                f"Name: <b>{esc_html(u['full_name'])}</b> (@{esc_html(u['username'] or 'none')})",
+                f"Wallet Balance: <b>₹{u['balance']:.2f}</b>",
+                f"Total Paid (UPI): <b>₹{u['total_paid_inr']:.2f}</b> | Spent: <b>₹{u['total_spent']:.2f}</b>",
+                f"Orders Placed: <b>{u['orders_count']}</b> | Referrals: <b>{u['referrals']}</b>",
+                f"VIP Progress: <code>{bar}</code> <b>{pct}%</b>",
+                f"Status: <b>{'BANNED' if banned else 'ACTIVE'}</b>",
+            ],
+        )
+        kb = markup([
+            [btn("Unban User" if banned else "Ban User", callback_data=f"adm:toggle_ban:{target_id}", style="success" if banned else "danger", emojis=emojis, icon_key="alert")],
+            [btn("Back", callback_data="adm:cat:users", style="primary")],
+        ])
+        await self._send_or_edit(chat_id, msg_id, text, kb)
+
+    async def _show_fsub_manager(self, chat_id: int, msg_id: int | None) -> None:
+        emojis = self.db.get_emojis()
+        targets = self.db.list_fsub_targets()
+        lines = [f"• [{t['target_type'].upper()}/{t['visibility']}] <b>{esc_html(t['title'])}</b> (<code>{t['chat_identifier']}</code>)" for t in targets] or ["No Force-Subscribe targets configured."]
+        rows: list[list[dict[str, Any]]] = [[btn("Add Channel / Group", callback_data="adm:fsub_add", style="success", emojis=emojis, icon_key="bolt")]]
+        for t in targets:
+            rows.append([btn(f"Remove {t['title'][:22]}", callback_data=f"adm:fsub_del:{t['id']}", style="danger", emojis=emojis, icon_key="cross")])
+        rows.append([btn("Back", callback_data="adm:cat:users", style="primary")])
+        await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "bolt", f"Force-Subscribe Targets ({len(targets)})", lines), markup(rows))
+
+    async def _ask_broadcast_style(self, chat_id: int, msg_id: int | None, user_id: int, audience: str, target_ids: list[int]) -> None:
+        emojis = self.db.get_emojis()
+        self.states[user_id] = {"step": "adm_bcast_style", "audience": audience, "target_ids": target_ids}
+        text = premium_card(emojis, "fire", "Choose Broadcast Style", [f"Audience: <b>{audience.upper()}</b>", "Select whether to wrap your broadcast in a Premium Quoted Card or send Plain Text."])
+        kb = markup([
+            [btn("Premium Quoted Card", callback_data="adm:bcast_style:quoted", style="success", emojis=emojis, icon_key="crown")],
+            [btn("Simple Text", callback_data="adm:bcast_style:plain", style="primary")],
+            [btn("Cancel", callback_data="adm:broadcast_menu", style="danger")],
+        ])
+        await self._send_or_edit(chat_id, msg_id, text, kb)
+
+    async def _show_emoji_editor(self, chat_id: int, msg_id: int | None, page: int) -> None:
+        emojis = self.db.get_emojis()
+        keys = list(emojis.keys())
+        per_page = 8
+        total_pages = max(1, (len(keys) + per_page - 1) // per_page)
+        page = max(0, min(page, total_pages - 1))
+        chunk = keys[page * per_page : (page + 1) * per_page]
+        lines = [f"• <b>{k}</b>: {tg_emoji(emojis, k)} <code>{emojis[k][0] or 'fallback'}</code>" for k in chunk]
+        rows: list[list[dict[str, Any]]] = []
+        for i in range(0, len(chunk), 2):
+            row = [btn(f"Edit {chunk[i]}", callback_data=f"adm:emoji_set:{chunk[i]}", style="primary", emojis=emojis, icon_key=chunk[i])]
+            if i + 1 < len(chunk):
+                row.append(btn(f"Edit {chunk[i+1]}", callback_data=f"adm:emoji_set:{chunk[i+1]}", style="primary", emojis=emojis, icon_key=chunk[i+1]))
+            rows.append(row)
+        nav = []
+        if page > 0:
+            nav.append(btn("Prev", callback_data=f"adm:emojis:{page - 1}", style="primary"))
+        if page + 1 < total_pages:
+            nav.append(btn("Next", callback_data=f"adm:emojis:{page + 1}", style="primary"))
+        if nav:
+            rows.append(nav)
+        rows.append([
+            btn("Reset All Defaults", callback_data="adm:emoji_reset_all", style="danger"),
+            btn("Back", callback_data="adm:cat:ui", style="danger"),
+        ])
+        await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "star", f"3D Custom Emoji Editor ({page + 1}/{total_pages})", lines), markup(rows))
+
+    async def _show_intro_menu(self, chat_id: int, msg_id: int | None) -> None:
+        emojis = self.db.get_emojis()
+        on = self.db.get_int("start_intro_enabled", 1) == 1
+        st_id = self.db.get_setting("start_intro_sticker_id", "")
+        em = self.db.get_setting("start_intro_emoji", "")
+        cur_txt = "Custom Sticker" if st_id else (em or "Not Set")
+        text = premium_card(emojis, "crown", "First-Time /start Intro Effect", [f"Status: <b>{'ENABLED' if on else 'DISABLED'}</b>", f"Active Media: {cur_txt}"])
+        kb = markup([
+            [btn("Disable Intro" if on else "Enable Intro", callback_data="adm:intro_toggle", style="danger" if on else "success")],
+            [btn("Set Custom Emoji / Sticker", callback_data="adm:intro_set", style="primary", emojis=emojis, icon_key="star")],
+            [btn("Back", callback_data="adm:cat:ui", style="danger")],
+        ])
+        await self._send_or_edit(chat_id, msg_id, text, kb)
+
+    async def _show_logo_menu(self, chat_id: int, msg_id: int | None) -> None:
+        emojis = self.db.get_emojis()
+        on = self.db.get_int("brand_logo_enabled", 1) == 1
+        exists = os.path.exists(config.BRAND_LOGO_PATH)
+        text = premium_card(emojis, "star", "Receipt Brand Logo", [f"Logo Uploaded: <b>{'YES' if exists else 'NO'}</b>", f"Show on Receipts: <b>{'ON' if on else 'OFF'}</b>"])
+        kb = markup([
+            [btn("Upload / Replace Logo", callback_data="adm:logo_upload", style="success", emojis=emojis, icon_key="star")],
+            [btn("Disable Logo" if on else "Enable Logo", callback_data="adm:logo_toggle", style="danger" if on else "primary")],
+            [btn("Back", callback_data="adm:cat:logs", style="danger")],
+        ])
+        await self._send_or_edit(chat_id, msg_id, text, kb)
+
+    async def _show_admins_manager(self, chat_id: int, msg_id: int | None) -> None:
+        emojis = self.db.get_emojis()
+        owner_id = self.db.get_super_owner_id()
+        admins = self.db.list_admins()
+        lines = [f"• <code>{owner_id}</code> — <b>SUPER OWNER</b> (All 12 Powers)"]
+        rows: list[list[dict[str, Any]]] = [[btn("Add New Admin", callback_data="adm:admin_add", style="success", emojis=emojis, icon_key="admin")]]
+        for a in admins:
+            aid = int(a["user_id"])
+            if aid == owner_id:
+                continue
+            p_cnt = len(self.db.get_admin_powers(aid))
+            lines.append(f"• <code>{aid}</code> — <b>{p_cnt}/12 Powers</b>")
+            rows.append([
+                btn(f"Edit {aid} ({p_cnt}p)", callback_data=f"adm:admin_edit:{aid}", style="primary", emojis=emojis, icon_key="admin"),
+                btn("Remove", callback_data=f"adm:admin_del:{aid}", style="danger", emojis=emojis, icon_key="cross"),
+            ])
+        rows.append([btn("Back", callback_data="adm:cat:owner", style="danger")])
+        await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "admin", "Manage Admins & Split Powers", lines), markup(rows))
+
+    async def _show_admin_powers_grid(self, chat_id: int, msg_id: int | None, owner_id: int, target_id: int) -> None:
+        emojis = self.db.get_emojis()
+        powers: set[str] = self.states.get(owner_id, {}).get("powers", set())
+        lines = [f"Editing Admin ID: <code>{target_id}</code>", f"Selected Powers: <b>{len(powers)}/{len(config.ALL_ADMIN_POWERS)}</b>"]
+        rows: list[list[dict[str, Any]]] = []
+        for idx in range(0, len(config.ALL_ADMIN_POWERS), 2):
+            row = []
+            for p_key, p_lbl in config.ALL_ADMIN_POWERS[idx : idx + 2]:
+                active = p_key in powers
+                row.append(btn(f"{'✅' if active else '⬜'} {p_lbl[:18]}", callback_data=f"adm:pow_tog:{p_key}", style="success" if active else "primary"))
+            rows.append(row)
+        rows.append([
+            btn("Select All", callback_data="adm:pow_tog:ALL", style="success"),
+            btn("Clear All", callback_data="adm:pow_tog:NONE", style="danger"),
+        ])
+        rows.append([
+            btn("Save Admin Powers", callback_data="adm:pow_save", style="success", emojis=emojis, icon_key="check"),
+            btn("Cancel", callback_data="adm:admins_list", style="danger"),
+        ])
+        await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "admin", "Toggle Granular Powers", lines), markup(rows))
+
+    async def _show_wipe_numpad(self, chat_id: int, msg_id: int | None, pin: str) -> None:
+        emojis = self.db.get_emojis()
+        masked = "•" * len(pin) if pin else "(empty)"
+        text = premium_card(
+            emojis,
+            "alert",
+            "DANGER: Factory Wipe Verification",
+            [
+                f"Entered Code: <code>{masked}</code>",
+                "Enter your <code>SECRET_ADMIN_CODE</code> using the numpad below.",
+                "A safety .json backup will automatically be sent before clearing tables.",
+            ],
+        )
+        await self._send_or_edit(chat_id, msg_id, text, build_numpad("adm:wipe_pad", emojis, back_cb="adm:cat:owner", back_label="Cancel"))
+`;
+
+  const botPy = `"""Main Enterprise Telegram SMM Reseller Bot runner for ${config.botName}.
+
+Features:
+- App-First 3-Level Service Browser (Telegram / Instagram / YouTube / Facebook / TikTok / WhatsApp / X / Snapchat -> Sub-Services -> Packages)
+- Strictly Read-Only SMMVault catalog sync (action=services ONLY — ZERO automated order execution)
+- FamGateway Zero-Fee Automated UPI with Local PNG QR, Live Animated Payment Detection Progress Bar & Official PNG + A4 PDF Verified Receipts
+- Full Action Log Channel, Dedicated Auto-Backup Channel, Full Memory Export/Revive (.json)
+- Split-Power Admin Control Room, Force-Subscribe Gate, Promo Codes, Referral + VIP Progress & Support Tickets
+- Telegram Bot API 9.4 Colored Buttons + 3D Animated Custom Emojis + Premium HTML Quoted Replies
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from typing import Any
+
+import config
+from admin_handlers import AdminHandlersMixin
+from catalog_tree import get_app_meta, get_subservice_label, ordered_app_keys, ordered_sub_keys
+from database import Database
+from memory_backup import export_full_memory_json
+from payment import FamPaymentClient
+from receipt_gen import generate_receipt_files
+from smm_sync import calculate_order_pricing, calculate_selling_rate, fetch_smmvault_services
+from telegram_api import TelegramAPI
+from ui_theme import btn, build_numpad, esc_html, make_progress_bar, markup, premium_card, quote, tg_emoji
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(name)s | %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+logger = logging.getLogger("smmvault_bot")
+
+ITEMS_PER_PAGE = 6
+
+
+class SmmVaultEnterpriseBot(AdminHandlersMixin):
+    def __init__(self) -> None:
+        if not config.BOT_TOKEN:
+            raise RuntimeError("BOT_TOKEN missing in .env")
+        self.api = TelegramAPI(config.BOT_TOKEN)
+        self.db = Database(config.DB_PATH)
+        self.payments = FamPaymentClient(config.FAMGATEWAY_API_KEY)
+        self.states: dict[int, dict[str, Any]] = {}
+        self.poll_tasks: dict[str, asyncio.Task[Any]] = {}
+
+    async def _send_or_edit(
+        self,
+        chat_id: int,
+        message_id: int | None,
+        text: str,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if message_id:
+            return await self.api.edit_message_text(chat_id, message_id, text, reply_markup=reply_markup)
+        return await self.api.send_message(chat_id, text, reply_markup=reply_markup)
+
+    # ==================== UNIFIED LOG CHANNEL ENGINE ====================
+    async def send_log(
+        self,
+        tag: str,
+        icon_key: str,
+        user: dict[str, Any],
+        fields: list[tuple[str, str]],
+        photo_bytes: bytes | None = None,
+        photo_name: str = "receipt.png",
+    ) -> None:
+        log_ch = self.db.get_int("log_channel_id", 0)
+        if not log_ch:
+            return
+        emojis = self.db.get_emojis()
+        uid = user.get("user_id", 0)
+        uname = f"@{user['username']}" if user.get("username") else "None"
+        lines = [
+            f"Time: <code>{config.log_date_ist()} IST</code>",
+            f"Actor: <b>{esc_html(user.get('full_name') or 'User')}</b> ({esc_html(uname)})",
+            f"User ID: <code>{uid}</code> #id{uid}",
+        ]
+        for k, v in fields:
+            lines.append(f"{esc_html(k)}: <b>{esc_html(v)}</b>")
+        text = premium_card(emojis, icon_key, f"{tag} | {config.BOT_NAME}", lines)
+        try:
+            if photo_bytes:
+                await self.api.send_photo_bytes(log_ch, photo_bytes, photo_name, text)
+            else:
+                await self.api.send_message(log_ch, text)
+        except Exception as exc:
+            logger.warning("Log channel send failed: %s", exc)
+
+    # ==================== FORCE-SUBSCRIBE & GATES ====================
+    async def check_fsub(self, user_id: int) -> list[dict[str, Any]]:
+        if self.db.is_admin(user_id):
+            return []
+        targets = self.db.list_fsub_targets()
+        missing: list[dict[str, Any]] = []
+        for t in targets:
+            try:
+                member = await self.api.get_chat_member(t["chat_identifier"], user_id)
+                if member.get("status") not in ("member", "administrator", "creator", "restricted"):
+                    missing.append(t)
+            except Exception:
+                missing.append(t)
+        return missing
+
+    async def send_fsub_gate(self, chat_id: int, missing: list[dict[str, Any]], message_id: int | None = None) -> None:
+        emojis = self.db.get_emojis()
+        rows: list[list[dict[str, Any]]] = []
+        ch_idx = 0
+        gp_idx = 0
+        for t in missing:
+            if t["target_type"] == "group":
+                gp_idx += 1
+                lbl = f"Join Group {gp_idx}"
+            else:
+                ch_idx += 1
+                lbl = f"Join Channel {ch_idx}"
+            rows.append([btn(lbl, url=t["invite_url"], style="primary", emojis=emojis, icon_key="bolt")])
+        rows.append([btn("Verify Membership", callback_data="fsub:verify", style="success", emojis=emojis, icon_key="check")])
+        text = premium_card(
+            emojis,
+            "crown",
+            f"Join Required Channels ({len(missing)})",
+            [
+                "To unlock wholesale SMM pricing & instant UPI wallet deposits, please join our official channels below.",
+                "After joining, tap <b>Verify Membership</b>.",
+            ],
+        )
+        await self._send_or_edit(chat_id, message_id, text, markup(rows))
+
+    async def _post_verification_rewards(self, chat_id: int, user_id: int) -> None:
+        emojis = self.db.get_emojis()
+        verified_now, w_bonus = self.db.mark_user_verified_and_welcome(user_id)
+        if verified_now and w_bonus > 0:
+            try:
+                await self.api.send_message(chat_id, premium_card(emojis, "gift", "Welcome Bonus Credited!", [f"You received <b>₹{w_bonus:.2f}</b> free starter wallet credit!"]))
+            except Exception:
+                pass
+        ref_info = self.db.grant_referral_if_eligible(user_id)
+        if ref_info:
+            rid = ref_info["referrer_id"]
+            vip_goal = self.db.get_int("vip_ref_target", 10)
+            bar, pct = make_progress_bar(ref_info["referrals"], vip_goal)
+            try:
+                await self.api.send_message(
+                    rid,
+                    premium_card(
+                        emojis,
+                        "crown",
+                        "Referral Reward Credited!",
+                        [
+                            f"Bonus Earned: <b>+₹{ref_info['bonus']:.2f}</b>",
+                            f"Updated Wallet: <b>₹{ref_info['new_balance']:.2f}</b>",
+                            f"VIP Progress: <code>{bar}</code> <b>{pct}%</b> ({ref_info['referrals']}/{vip_goal})",
+                        ],
+                    ),
+                )
+            except Exception:
+                pass
+
+    # ==================== MAIN MENU & PROFILE ====================
+    async def show_main_menu(
+        self,
+        chat_id: int,
+        user_id: int,
+        message_id: int | None = None,
+        with_splash: bool = False,
+    ) -> None:
+        emojis = self.db.get_emojis()
+        user = self.db.get_user(user_id)
+        svc_count = self.db.count_services()
+        wait_txt = self.db.get_waiting_period()
+
+        text = premium_card(
+            emojis,
+            "crown",
+            f"{config.BOT_NAME} — Premium SMM Panel",
+            [
+                f"Welcome, <b>{esc_html(user['full_name'])}</b>!",
+                f"{tg_emoji(emojis, 'wallet')} Wallet Balance: <b>₹{user['balance']:.2f}</b>",
+                f"{tg_emoji(emojis, 'cart')} Live Services: <b>{svc_count}</b> across all social apps",
+                f"{tg_emoji(emojis, 'clock')} Fulfillment Window: <b>{esc_html(wait_txt)}</b>",
+                f"{tg_emoji(emojis, 'bolt')} Zero-Fee UPI + Instant PNG/PDF Invoice",
+            ],
+            footer="Tap Order Services to pick your Social App -> Service Type.",
+        )
+
+        rows: list[list[dict[str, Any]]] = [
+            [
+                btn("Order Services", callback_data="menu:apps", style="primary", emojis=emojis, icon_key="cart"),
+                btn("Add Funds (UPI)", callback_data="menu:deposit", style="success", emojis=emojis, icon_key="wallet"),
+            ],
+            [
+                btn("My Profile & VIP", callback_data="menu:profile", style="primary", emojis=emojis, icon_key="user"),
+                btn("My Orders", callback_data="menu:orders", style="primary", emojis=emojis, icon_key="clock"),
+            ],
+            [
+                btn("Redeem Code", callback_data="menu:redeem", style="success", emojis=emojis, icon_key="gift"),
+                btn("Search Service", callback_data="menu:search", style="primary", emojis=emojis, icon_key="fire"),
+            ],
+            [
+                btn("Top Referrers", callback_data="menu:leaders", style="primary", emojis=emojis, icon_key="crown"),
+                btn("Contact Support", callback_data="menu:support", style="primary", emojis=emojis, icon_key="support"),
+            ],
+        ]
+        if self.db.is_admin(user_id):
+            rows.append([btn("Admin Control Room", callback_data="adm:home", style="danger", emojis=emojis, icon_key="admin")])
+        kb = markup(rows)
+
+        if with_splash and message_id is None:
+            dp_id = await self.api.get_user_profile_photo_id(user_id)
+            if dp_id:
+                try:
+                    await self.api.send_photo(chat_id, dp_id, text, reply_markup=kb)
+                    return
+                except Exception:
+                    pass
+            if self.db.get_int("brand_logo_enabled", 1) == 1 and os.path.exists(config.BRAND_LOGO_PATH):
+                try:
+                    with open(config.BRAND_LOGO_PATH, "rb") as lf:
+                        await self.api.send_photo_bytes(chat_id, lf.read(), "welcome.png", text, reply_markup=kb)
+                    return
+                except Exception:
+                    pass
+        await self._send_or_edit(chat_id, message_id, text, kb)
+
+    async def show_profile(self, chat_id: int, user_id: int, message_id: int | None = None) -> None:
+        emojis = self.db.get_emojis()
+        u = self.db.get_user(user_id)
+        vip_goal = self.db.get_int("vip_ref_target", 10)
+        bar, pct = make_progress_bar(int(u["referrals"]), vip_goal)
+        bot_uname = await self.api.get_bot_username()
+        ref_link = f"https://t.me/{bot_uname}?start=ref_{user_id}" if bot_uname else f"/start ref_{user_id}"
+        ref_bonus = self.db.get_float("ref_bonus", 5.0)
+        vip_status = "VIP MEMBER" if int(u["referrals"]) >= vip_goal else "Standard Member"
+
+        text = premium_card(
+            emojis,
+            "user",
+            "My Profile & VIP Card",
+            [
+                f"Name: <b>{esc_html(u['full_name'])}</b> (<code>{user_id}</code>)",
+                f"Tier: <b>{vip_status}</b>",
+                f"Wallet Balance: <b>₹{u['balance']:.2f}</b>",
+                f"Total Deposited: <b>₹{u['total_paid_inr']:.2f}</b> | Spent: <b>₹{u['total_spent']:.2f}</b>",
+                f"Total Orders: <b>{u['orders_count']}</b>",
+                f"VIP Referral Bar: <code>{bar}</code> <b>{pct}%</b> ({u['referrals']}/{vip_goal})",
+                f"Invite Link (Earn ₹{ref_bonus:g}/ref):\\n<code>{ref_link}</code>",
+            ],
+        )
+        kb = markup([
+            [btn("Add Funds (UPI)", callback_data="menu:deposit", style="success", emojis=emojis, icon_key="wallet")],
+            [btn("Main Menu", callback_data="menu:home", style="danger", emojis=emojis, icon_key="crown")],
+        ])
+        await self._send_or_edit(chat_id, message_id, text, kb)
+
+    # ==================== APP-FIRST 3-LEVEL SERVICES BROWSER ====================
+    async def show_apps_menu(self, chat_id: int, message_id: int | None = None) -> None:
+        emojis = self.db.get_emojis()
+        counts = self.db.get_app_counts()
+        if not counts:
+            text = premium_card(emojis, "clock", "Catalog Empty", ["Admin has not synced SMMVault services yet. Please check back shortly."])
+            await self._send_or_edit(chat_id, message_id, text, markup([[btn("Main Menu", callback_data="menu:home", style="danger")]]))
+            return
+
+        available = [(k, counts[k]) for k in ordered_app_keys() if counts.get(k, 0) > 0]
+        rows: list[list[dict[str, Any]]] = []
+        for idx in range(0, len(available), 2):
+            row = []
+            for app_key, cnt in available[idx : idx + 2]:
+                label, icon_key = get_app_meta(app_key)
+                row.append(btn(f"{label} ({cnt})", callback_data=f"app:{app_key}", style="primary", emojis=emojis, icon_key=icon_key))
+            rows.append(row)
+        rows.append([
+            btn("Search Service", callback_data="menu:search", style="success", emojis=emojis, icon_key="fire"),
+            btn("Main Menu", callback_data="menu:home", style="danger", emojis=emojis, icon_key="crown"),
+        ])
+
+        text = premium_card(
+            emojis,
+            "cart",
+            "Choose Social App",
+            [
+                f"Select a platform below to explore its sub-services (Members, Views, Reactions, Followers, Likes & more).",
+                f"Total Live Packages: <b>{sum(counts.values())}</b>",
+            ],
+        )
+        await self._send_or_edit(chat_id, message_id, text, markup(rows))
+
+    async def show_subservices_menu(self, chat_id: int, app_key: str, message_id: int | None = None) -> None:
+        emojis = self.db.get_emojis()
+        app_label, app_icon = get_app_meta(app_key)
+        sub_counts = self.db.get_subservice_counts(app_key)
+        ordered = [(sk, sub_counts[sk]) for sk in ordered_sub_keys(app_key) if sub_counts.get(sk, 0) > 0]
+
+        rows: list[list[dict[str, Any]]] = []
+        for idx in range(0, len(ordered), 2):
+            row = []
+            for sk, cnt in ordered[idx : idx + 2]:
+                lbl = get_subservice_label(app_key, sk)
+                row.append(btn(f"{lbl} ({cnt})", callback_data=f"sub:{app_key}:{sk}:0", style="primary", emojis=emojis, icon_key=app_icon))
+            rows.append(row)
+        rows.append([
+            btn("All Social Apps", callback_data="menu:apps", style="primary", emojis=emojis, icon_key="cart"),
+            btn("Main Menu", callback_data="menu:home", style="danger", emojis=emojis, icon_key="crown"),
+        ])
+
+        text = premium_card(
+            emojis,
+            app_icon,
+            f"{app_label} Services",
+            [f"Choose what you want to boost on <b>{esc_html(app_label)}</b>:"],
+        )
+        await self._send_or_edit(chat_id, message_id, text, markup(rows))
+
+    async def show_packages_page(
+        self, chat_id: int, app_key: str, sub_key: str, page: int, message_id: int | None = None
+    ) -> None:
+        emojis = self.db.get_emojis()
+        margin = self.db.get_margin_percent()
+        mult = self.db.get_currency_multiplier()
+        app_label, app_icon = get_app_meta(app_key)
+        sub_label = get_subservice_label(app_key, sub_key)
+        items = self.db.list_services_by_app_sub(app_key, sub_key)
+
+        total_pages = max(1, (len(items) + ITEMS_PER_PAGE - 1) // ITEMS_PER_PAGE)
+        page = max(0, min(page, total_pages - 1))
+        chunk = items[page * ITEMS_PER_PAGE : (page + 1) * ITEMS_PER_PAGE]
+
+        lines: list[str] = []
+        rows: list[list[dict[str, Any]]] = []
+        for svc in chunk:
+            rate = calculate_selling_rate(float(svc["provider_rate"]), margin, mult)
+            refill_txt = " | Refill" if svc["refill"] else ""
+            lines.append(f"• <b>#{svc['service_id']}</b> — ₹{rate:.2f}/1K{refill_txt}\\n  {esc_html(svc['name'][:58])}")
+            rows.append([
+                btn(
+                    f"#{svc['service_id']} • ₹{rate:.2f}/1K — {svc['name'][:26]}",
+                    callback_data=f"svc:{svc['service_id']}:{app_key}:{sub_key}",
+                    style="primary",
+                    emojis=emojis,
+                    icon_key="bolt",
+                )
+            ])
+
+        nav = []
+        if page > 0:
+            nav.append(btn("Prev", callback_data=f"sub:{app_key}:{sub_key}:{page - 1}", style="primary"))
+        if page + 1 < total_pages:
+            nav.append(btn("Next", callback_data=f"sub:{app_key}:{sub_key}:{page + 1}", style="primary"))
+        if nav:
+            rows.append(nav)
+        rows.append([
+            btn(f"{app_label} Menu", callback_data=f"app:{app_key}", style="primary", emojis=emojis, icon_key=app_icon),
+            btn("Main Menu", callback_data="menu:home", style="danger", emojis=emojis, icon_key="crown"),
+        ])
+
+        text = premium_card(
+            emojis,
+            app_icon,
+            f"{app_label} -> {sub_label} ({page + 1}/{total_pages})",
+            lines or ["No packages found in this section."],
+        )
+        await self._send_or_edit(chat_id, message_id, text, markup(rows))
+
+    async def show_service_detail(
+        self, chat_id: int, user_id: int, service_id: int, app_key: str, sub_key: str, message_id: int | None = None
+    ) -> None:
+        svc = self.db.get_service(service_id)
+        emojis = self.db.get_emojis()
+        if not svc:
+            await self.show_apps_menu(chat_id, message_id)
+            return
+        rate = calculate_selling_rate(float(svc["provider_rate"]), self.db.get_margin_percent(), self.db.get_currency_multiplier())
+        bal = self.db.get_user(user_id)["balance"]
+        wait_txt = self.db.get_waiting_period()
+        text = premium_card(
+            emojis,
+            "fire",
+            f"Service #{svc['service_id']}",
+            [
+                f"Package: <b>{esc_html(svc['name'])}</b>",
+                f"Category: <code>{esc_html(svc['category'])}</code>",
+                f"Rate: <b>₹{rate:.2f} / 1,000</b>",
+                f"Min / Max: <b>{svc['min_qty']:,}</b> – <b>{svc['max_qty']:,}</b>",
+                f"Refill Support: <b>{'Yes' if svc['refill'] else 'No'}</b>",
+                f"Estimated Wait: <b>{esc_html(wait_txt)}</b>",
+                f"Your Wallet: <b>₹{bal:.2f}</b>",
+            ],
+        )
+        kb = markup([
+            [btn("Place Order Now", callback_data=f"buy:{svc['service_id']}", style="success", emojis=emojis, icon_key="check")],
+            [
+                btn("Back to Packages", callback_data=f"sub:{app_key}:{sub_key}:0", style="primary", emojis=emojis, icon_key="cart"),
+                btn("Main Menu", callback_data="menu:home", style="danger", emojis=emojis, icon_key="crown"),
+            ],
+        ])
+        await self._send_or_edit(chat_id, message_id, text, kb)
+
+    # ==================== ENTERPRISE FAMGATEWAY UPI + PROGRESS BAR + PNG/PDF RECEIPT ====================
+    async def show_deposit_menu(self, chat_id: int, user_id: int, message_id: int | None = None) -> None:
+        emojis = self.db.get_emojis()
+        bal = self.db.get_user(user_id)["balance"]
+        rows: list[list[dict[str, Any]]] = []
+        packs = config.QUICK_DEPOSIT_AMOUNTS
+        for i in range(0, len(packs), 2):
+            row = [btn(f"Pay ₹{packs[i]}", callback_data=f"dep:amt:{packs[i]}", style="success", emojis=emojis, icon_key="wallet")]
+            if i + 1 < len(packs):
+                row.append(btn(f"Pay ₹{packs[i+1]}", callback_data=f"dep:amt:{packs[i+1]}", style="success", emojis=emojis, icon_key="wallet"))
+            rows.append(row)
+        rows.append([btn("Custom Amount (Numpad)", callback_data="dep:custom", style="primary", emojis=emojis, icon_key="bolt")])
+        rows.append([btn("Main Menu", callback_data="menu:home", style="danger", emojis=emojis, icon_key="crown")])
+
+        text = premium_card(
+            emojis,
+            "wallet",
+            "Instant Zero-Fee UPI Deposit",
+            [
+                f"Current Balance: <b>₹{bal:.2f}</b>",
+                f"Minimum Deposit: <b>₹{config.MIN_DEPOSIT_INR:g}</b>",
+                "• Automatic QR + Live Payment Progress Bar",
+                "• Instant Wallet Credit + Official PNG & PDF Invoice",
+            ],
+        )
+        await self._send_or_edit(chat_id, message_id, text, markup(rows))
+
+    async def start_upi_payment(self, chat_id: int, user_id: int, amount: float, message_id: int | None = None) -> None:
+        emojis = self.db.get_emojis()
+        if amount < config.MIN_DEPOSIT_INR:
+            await self._send_or_edit(chat_id, message_id, quote(f"Minimum deposit is <b>₹{config.MIN_DEPOSIT_INR:g}</b>."), markup([[btn("Back", callback_data="menu:deposit", style="primary")]]))
+            return
+
+        user = self.db.get_user(user_id)
+        try:
+            order = await self.payments.create_upi_order(amount, user["full_name"] or f"User_{user_id}")
+        except Exception as exc:
+            await self._send_or_edit(chat_id, message_id, premium_card(emojis, "cross", "UPI Gateway Error", [f"<code>{esc_html(exc)}</code>"]), markup([[btn("Back", callback_data="menu:deposit", style="danger")]]))
+            return
+
+        order_id = order["order_id"]
+        if message_id:
+            await self.api.delete_message(chat_id, message_id)
+
+        qr_caption = premium_card(
+            emojis,
+            "wallet",
+            f"Scan & Pay ₹{config.fmt_num(amount)}/- (0% Fee)",
+            [
+                f"Order ID: <code>{order_id}</code>",
+                "Scan this QR in GPay, PhonePe, Paytm or BHIM, OR tap the green button below.",
+                "Do not close — wallet credits automatically the second bank settles!",
+            ],
+        )
+        # Telegram inline buttons require HTTPS URLs (never upi://)
+        qr_kb = markup([
+            [btn(f"Pay ₹{config.fmt_num(amount)}/- Now", url=order["checkout_url"], style="success", emojis=emojis, icon_key="bolt")],
+            [btn("Cancel Payment", callback_data=f"dep:cancel:{order_id}", style="danger", emojis=emojis, icon_key="cross")],
+        ])
+        qr_msg = await self.api.send_photo_bytes(chat_id, order["qr_bytes"], f"UPI_{order_id}.png", qr_caption, reply_markup=qr_kb)
+        qr_msg_id = int(qr_msg.get("message_id", 0))
+
+        # Live Payment Detection Progress Bar message right beneath QR
+        prog_txt = premium_card(
+            emojis,
+            "clock",
+            "Live Payment Detection Active",
+            [
+                "<code>▰▱▱▱▱▱▱▱▱▱</code> <b>Scanning UPI Gateway...</b>",
+                f"Order: <code>{order_id}</code> | Time Left: <b>10m 00s</b>",
+            ],
+        )
+        prog_msg = await self.api.send_message(chat_id, prog_txt)
+        status_msg_id = int(prog_msg.get("message_id", 0))
+
+        self.db.create_deposit(order_id, user_id, amount, chat_id=chat_id, qr_msg_id=qr_msg_id, status_msg_id=status_msg_id)
+        await self.send_log("#PAYMENT_QR_CREATED", "wallet", user, [("Order ID", order_id), ("Amount", f"₹{amount:.2f}")])
+
+        async def _on_progress(rem_s: int, _pos: int, anim_bar: str, stage_txt: str) -> None:
+            mm, ss = divmod(rem_s, 60)
+            updated = premium_card(
+                self.db.get_emojis(),
+                "clock",
+                "Live Payment Detection Active",
+                [
+                    f"<code>{anim_bar}</code> <b>{esc_html(stage_txt)}</b>",
+                    f"Order: <code>{order_id}</code> | Time Left: <b>{mm}m {ss:02d}s</b>",
+                ],
+            )
+            if status_msg_id:
+                await self.api.edit_message_text(chat_id, status_msg_id, updated)
+
+        async def _on_paid(utr: str, sender: str, _paid_amt: float) -> None:
+            await self.finalize_paid_deposit(order_id, utr, sender)
+
+        async def _on_expired() -> None:
+            dep = self.db.get_deposit(order_id)
+            if not dep or dep["status"] != "pending":
+                return
+            self.db.mark_deposit_status(order_id, "expired")
+            if qr_msg_id:
+                await self.api.delete_message(chat_id, qr_msg_id)
+            if status_msg_id:
+                await self.api.edit_message_text(
+                    chat_id,
+                    status_msg_id,
+                    premium_card(self.db.get_emojis(), "cross", "UPI Session Expired", [f"Order <code>{order_id}</code> timed out after 10 minutes."]),
+                    reply_markup=markup([[btn("Try Again", callback_data="menu:deposit", style="primary"), btn("Home", callback_data="menu:home", style="danger")]]),
+                )
+
+        task = asyncio.create_task(
+            self.payments.poll_with_progress(
+                order_id=order_id,
+                is_still_pending=lambda: (self.db.get_deposit(order_id) or {}).get("status") == "pending",
+                on_progress=_on_progress,
+                on_paid=_on_paid,
+                on_expired=_on_expired,
+            )
+        )
+        self.poll_tasks[order_id] = task
+
+    async def finalize_paid_deposit(self, order_id: str, utr: str, sender_name: str) -> None:
+        credited = self.db.mark_deposit_paid(order_id, utr, sender_name)
+        if not credited:
+            return
+        emojis = self.db.get_emojis()
+        chat_id = credited["chat_id"]
+        if credited["qr_msg_id"]:
+            await self.api.delete_message(chat_id, credited["qr_msg_id"])
+        if credited["status_msg_id"]:
+            await self.api.delete_message(chat_id, credited["status_msg_id"])
+
+        png_bytes, pdf_bytes = await asyncio.to_thread(
+            generate_receipt_files,
+            order_id=order_id,
+            user_id=credited["user_id"],
+            user_name=credited["user_name"],
+            amount_inr=credited["amount"],
+            utr=utr or "VERIFIED_INSTANT",
+            new_balance=credited["new_balance"],
+            owner_username=self.db.get_owner_username(),
+            super_owner_id=self.db.get_super_owner_id(),
+            logo_enabled=self.db.get_int("brand_logo_enabled", 1) == 1,
+            bot_title=config.BOT_NAME,
+        )
+
+        caption = premium_card(
+            emojis,
+            "check",
+            "Payment Verified & Wallet Credited!",
+            [
+                f"Amount Added: <b>₹{credited['amount']:.2f}</b>",
+                f"Updated Wallet: <b>₹{credited['new_balance']:.2f}</b>",
+                f"Bank UTR: <code>{esc_html(utr or 'VERIFIED')}</code>",
+                f"Order ID: <code>{order_id}</code>",
+            ],
+            footer="Your official A4 PDF Invoice is attached right below.",
+        )
+        kb = markup([
+            [btn("Order Services Now", callback_data="menu:apps", style="primary", emojis=emojis, icon_key="cart")],
+            [btn("Main Menu", callback_data="menu:home", style="success", emojis=emojis, icon_key="crown")],
+        ])
+        await self.api.send_photo_bytes(chat_id, png_bytes, f"Receipt_{order_id}.png", caption, reply_markup=kb)
+        await self.api.send_document_bytes(
+            chat_id,
+            pdf_bytes,
+            f"Invoice_{order_id}.pdf",
+            caption=quote(f"Official Verified PDF Invoice — <code>{order_id}</code>"),
+            mime_type="application/pdf",
+        )
+        await self.send_log(
+            "#UPI_DEPOSIT_VERIFIED",
+            "check",
+            self.db.get_user(credited["user_id"]),
+            [
+                ("Order ID", order_id),
+                ("Amount Paid", f"₹{credited['amount']:.2f}"),
+                ("UTR", utr or "VERIFIED"),
+                ("Sender", sender_name or "UPI User"),
+                ("New Balance", f"₹{credited['new_balance']:.2f}"),
+            ],
+            photo_bytes=png_bytes,
+            photo_name=f"LogReceipt_{order_id}.png",
+        )
+
+    # ==================== USER CALLBACK HANDLER ====================
+    async def handle_callback(self, cb: dict[str, Any]) -> None:
+        cb_id = cb["id"]
+        data = str(cb.get("data", ""))
+        from_user = cb["from"]
+        user_id = int(from_user["id"])
+        msg = cb.get("message") or {}
+        chat_id = int(msg.get("chat", {}).get("id", user_id))
+        msg_id = int(msg.get("message_id", 0))
+        emojis = self.db.get_emojis()
+
+        user, is_new = self.db.upsert_user(user_id, from_user.get("username", ""), f"{from_user.get('first_name', '')} {from_user.get('last_name', '')}".strip())
+        if is_new:
+            await self.send_log("#NEW_USER_JOINED", "user", user, [("Source", "Callback")])
+
+        if int(user.get("banned", 0)) == 1 and not self.db.is_super_owner(user_id):
+            await self.api.answer_callback(cb_id, "Your account is restricted.", show_alert=True)
+            return
+
+        if data.startswith("adm:"):
+            await self.handle_admin_callback(cb_id, chat_id, msg_id, user_id, data)
+            return
+
+        if self.db.is_service_stopped() and not self.db.is_admin(user_id):
+            await self.api.answer_callback(cb_id, "Bot is under maintenance. Please wait.", show_alert=True)
+            return
+
+        if data == "fsub:verify":
+            missing = await self.check_fsub(user_id)
+            if missing:
+                await self.api.answer_callback(cb_id, f"Please join all {len(missing)} required channels first!", show_alert=True)
+                await self.send_fsub_gate(chat_id, missing, msg_id)
+                return
+            await self.api.answer_callback(cb_id, "Membership Verified!")
+            await self._post_verification_rewards(chat_id, user_id)
+            await self.show_main_menu(chat_id, user_id, msg_id)
+            return
+
+        missing = await self.check_fsub(user_id)
+        if missing:
+            await self.api.answer_callback(cb_id, "Join required channels first.")
+            await self.send_fsub_gate(chat_id, missing, msg_id)
+            return
+
+        # ---- Main Menu Actions ----
+        if data == "menu:home":
+            self.states.pop(user_id, None)
+            await self.api.answer_callback(cb_id)
+            await self.show_main_menu(chat_id, user_id, msg_id)
+            return
+
+        if data == "menu:apps":
+            await self.api.answer_callback(cb_id)
+            await self.show_apps_menu(chat_id, msg_id)
+            return
+
+        if data.startswith("app:"):
+            await self.api.answer_callback(cb_id)
+            await self.show_subservices_menu(chat_id, data.split(":", 1)[1], msg_id)
+            return
+
+        if data.startswith("sub:"):
+            _, app_key, sub_key, page_s = data.split(":")
+            await self.api.answer_callback(cb_id)
+            await self.show_packages_page(chat_id, app_key, sub_key, int(page_s), msg_id)
+            return
+
+        if data.startswith("svc:"):
+            parts = data.split(":")
+            await self.api.answer_callback(cb_id)
+            await self.show_service_detail(chat_id, user_id, int(parts[1]), parts[2], parts[3], msg_id)
+            return
+
+        if data.startswith("buy:"):
+            sid = int(data.split(":")[1])
+            svc = self.db.get_service(sid)
+            if not svc:
+                await self.api.answer_callback(cb_id, "Service unavailable.")
+                return
+            self.states[user_id] = {"step": "order_link", "service_id": sid}
+            await self.api.answer_callback(cb_id)
+            await self._send_or_edit(
+                chat_id,
+                msg_id,
+                premium_card(emojis, "cart", f"Step 1/2 — Send Target Link (#{sid})", [f"Service: <b>{esc_html(svc['name'])}</b>", "Send the exact profile/post/channel link or @username now."]),
+                markup([[btn("Cancel Order", callback_data="menu:home", style="danger", emojis=emojis, icon_key="cross")]]),
+            )
+            return
+
+        if data == "order:confirm":
+            st = self.states.pop(user_id, None)
+            if not st or st.get("step") != "order_confirm":
+                await self.api.answer_callback(cb_id, "Order session expired.", show_alert=True)
+                return
+            svc = self.db.get_service(int(st["service_id"]))
+            if not svc:
+                await self.api.answer_callback(cb_id, "Service missing.")
+                return
+            qty = int(st["quantity"])
+            link = str(st["link"])
+            p_cost, charged, _ = calculate_order_pricing(float(svc["provider_rate"]), self.db.get_margin_percent(), qty, self.db.get_currency_multiplier())
+            order = self.db.create_manual_order(user_id, svc, link, qty, p_cost, charged, self.db.get_waiting_period())
+            if not order:
+                await self.api.answer_callback(cb_id, "Insufficient wallet balance!", show_alert=True)
+                await self.show_deposit_menu(chat_id, user_id, msg_id)
+                return
+            await self.api.answer_callback(cb_id, f"Order #{order['order_code']} Confirmed!")
+            rem_bal = self.db.get_user(user_id)["balance"]
+            confirm_txt = premium_card(
+                emojis,
+                "check",
+                f"Order #{order['order_code']} Placed!",
+                [
+                    f"Service: <b>{esc_html(order['service_name'])}</b>",
+                    f"Quantity: <b>{order['quantity']:,}</b>",
+                    f"Target Link: <code>{esc_html(order['link'])}</code>",
+                    f"Amount Deducted: <b>₹{order['charged_amount']:.2f}</b>",
+                    f"Remaining Wallet: <b>₹{rem_bal:.2f}</b>",
+                    f"Estimated Fulfillment: <b>{esc_html(order['waiting_period'])}</b>",
+                ],
+                footer="Our fulfillment team has received your order. You will get an instant alert upon completion.",
+            )
+            await self._send_or_edit(chat_id, msg_id, confirm_txt, markup([[btn("My Orders", callback_data="menu:orders", style="primary", emojis=emojis, icon_key="clock"), btn("Main Menu", callback_data="menu:home", style="success", emojis=emojis, icon_key="crown")]]))
+            await self._alert_admins_new_order(order, user)
+            await self.send_log(
+                "#NEW_MANUAL_ORDER",
+                "cart",
+                user,
+                [
+                    ("Order Code", order["order_code"]),
+                    ("Service ID", f"#{order['service_id']} — {order['service_name'][:48]}"),
+                    ("Target Link", order["link"]),
+                    ("Quantity", f"{order['quantity']:,}"),
+                    ("User Paid", f"₹{order['charged_amount']:.2f}"),
+                    ("Provider Cost", f"₹{order['provider_cost']:.2f}"),
+                    ("Net Profit", f"₹{order['profit']:.2f}"),
+                ],
+            )
+            return
+
+        if data == "menu:deposit":
+            await self.api.answer_callback(cb_id)
+            await self.show_deposit_menu(chat_id, user_id, msg_id)
+            return
+
+        if data.startswith("dep:amt:"):
+            amt = float(data.split(":")[2])
+            await self.api.answer_callback(cb_id, f"Creating ₹{config.fmt_num(amt)} UPI QR...")
+            await self.start_upi_payment(chat_id, user_id, amt, msg_id)
+            return
+
+        if data == "dep:custom":
+            self.states[user_id] = {"step": "dep_pad", "val": ""}
+            await self.api.answer_callback(cb_id)
+            await self._show_dep_numpad(chat_id, msg_id, "")
+            return
+
+        if data.startswith("dep_pad:"):
+            key = data.split(":")[1]
+            st = self.states.get(user_id)
+            if not st or st.get("step") != "dep_pad":
+                await self.api.answer_callback(cb_id, "Expired.")
+                return
+            val = str(st.get("val", ""))
+            if key == "clear":
+                val = ""
+            elif key == "submit":
+                if not val or float(val) < config.MIN_DEPOSIT_INR:
+                    await self.api.answer_callback(cb_id, f"Min deposit is ₹{config.MIN_DEPOSIT_INR:g}", show_alert=True)
+                    return
+                self.states.pop(user_id, None)
+                await self.api.answer_callback(cb_id, f"Generating ₹{val} UPI QR...")
+                await self.start_upi_payment(chat_id, user_id, float(val), msg_id)
+                return
+            elif key.isdigit() and len(val) < 6:
+                val += key
+            st["val"] = val
+            await self.api.answer_callback(cb_id)
+            await self._show_dep_numpad(chat_id, msg_id, val)
+            return
+
+        if data.startswith("dep:cancel:"):
+            oid = data.split(":")[2]
+            dep = self.db.get_deposit(oid)
+            self.db.mark_deposit_status(oid, "cancelled")
+            if dep and dep.get("status_msg_id"):
+                await self.api.delete_message(chat_id, int(dep["status_msg_id"]))
+            await self.api.answer_callback(cb_id, "Payment cancelled.")
+            await self.show_main_menu(chat_id, user_id, msg_id)
+            return
+
+        if data == "menu:profile":
+            await self.api.answer_callback(cb_id)
+            await self.show_profile(chat_id, user_id, msg_id)
+            return
+
+        if data == "menu:orders":
+            await self.api.answer_callback(cb_id)
+            orders = self.db.list_user_orders(user_id, 8)
+            lines = [
+                f"• <b>#{o['order_code']}</b> [{o['status'].upper()}] — ₹{o['charged_amount']:.2f}\\n  {esc_html(o['service_name'][:48])} ({o['quantity']:,})"
+                for o in orders
+            ] or ["You have not placed any orders yet."]
+            await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "clock", "My Recent Orders", lines), markup([[btn("Order Services", callback_data="menu:apps", style="primary", emojis=emojis, icon_key="cart"), btn("Main Menu", callback_data="menu:home", style="danger")]]))
+            return
+
+        if data == "menu:redeem":
+            self.states[user_id] = {"step": "user_redeem"}
+            await self.api.answer_callback(cb_id)
+            await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "gift", "Redeem Promo / Gift Code", ["Send your gift code below to claim instant wallet credit."]), markup([[btn("Cancel", callback_data="menu:home", style="danger")]]))
+            return
+
+        if data == "menu:search":
+            self.states[user_id] = {"step": "user_search"}
+            await self.api.answer_callback(cb_id)
+            await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "fire", "Search SMM Catalog", ["Send any keyword or Service ID (e.g. <code>Telegram Members</code> or <code>Instagram Reels</code>)."]), markup([[btn("Cancel", callback_data="menu:home", style="danger")]]))
+            return
+
+        if data == "menu:leaders":
+            await self.api.answer_callback(cb_id)
+            top = self.db.top_referrers(10)
+            lines = [f"{i}. <b>{esc_html(r['full_name'])}</b> — <b>{r['referrals']}</b> Referrals" for i, r in enumerate(top, 1)] or ["Be the first to invite friends and claim the #1 VIP spot!"]
+            await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "crown", "Top Referrers Leaderboard", lines), markup([[btn("My Referral Link", callback_data="menu:profile", style="success", emojis=emojis, icon_key="user"), btn("Main Menu", callback_data="menu:home", style="danger")]]))
+            return
+
+        if data == "menu:support":
+            self.states[user_id] = {"step": "user_support"}
+            await self.api.answer_callback(cb_id)
+            await self._send_or_edit(
+                chat_id,
+                msg_id,
+                premium_card(emojis, "support", "Contact Support Desk", [f"Direct Owner: @{esc_html(self.db.get_owner_username())}", "Send your issue or screenshot below and our admin will reply right inside this bot."]),
+                markup([[btn("Cancel", callback_data="menu:home", style="danger")]]),
+            )
+            return
+
+        await self.api.answer_callback(cb_id)
+
+    # ==================== MESSAGE HANDLER ====================
+    async def handle_message(self, message: dict[str, Any]) -> None:
+        from_user = message.get("from")
+        if not from_user or from_user.get("is_bot"):
+            return
+        user_id = int(from_user["id"])
+        chat_id = int(message["chat"]["id"])
+        if message["chat"].get("type") != "private":
+            return
+        text = (message.get("text") or "").strip()
+        emojis = self.db.get_emojis()
+
+        # Parse /start payloads (ref_<id> or redeem_<CODE>)
+        referred_by: int | None = None
+        redeem_arg = ""
+        if text.startswith("/start"):
+            arg = text.split(maxsplit=1)[1].strip() if " " in text else ""
+            if arg.startswith("ref_") and arg[4:].isdigit() and int(arg[4:]) != user_id:
+                referred_by = int(arg[4:])
+            elif arg.startswith("redeem_"):
+                redeem_arg = arg[7:].strip().upper()
+
+        user, is_new = self.db.upsert_user(user_id, from_user.get("username", ""), f"{from_user.get('first_name', '')} {from_user.get('last_name', '')}".strip(), referred_by=referred_by)
+        if is_new:
+            await self.send_log("#NEW_USER_JOINED", "user", user, [("Referred By", str(referred_by or "Organic"))])
+
+        if int(user.get("banned", 0)) == 1 and not self.db.is_super_owner(user_id):
+            await self.api.send_message(chat_id, premium_card(emojis, "alert", "Account Restricted", [f"Contact @{esc_html(self.db.get_owner_username())} for assistance."]))
+            return
+
+        # /getemoji helper for extracting 3D Custom Emoji IDs
+        if text.startswith("/getemoji"):
+            found: list[str] = []
+            for src in (message, message.get("reply_to_message") or {}):
+                for ent in src.get("entities", []):
+                    if ent.get("type") == "custom_emoji" and ent.get("custom_emoji_id"):
+                        found.append(str(ent["custom_emoji_id"]))
+            if found:
+                lines = [f"• <code>{eid}</code>" for eid in found]
+                await self.api.send_message(chat_id, premium_card(emojis, "star", "Extracted 3D Custom Emoji IDs", lines))
+            else:
+                await self.api.send_message(chat_id, quote("Reply to a Premium Emoji message with <code>/getemoji</code> or send <code>/getemoji [emoji]</code>."))
+            return
+
+        if text == "/admin" and self.db.is_admin(user_id):
+            self.states.pop(user_id, None)
+            await self.show_admin_home(chat_id, user_id)
+            return
+
+        if self.db.is_admin(user_id) and await self.handle_admin_input(message, user_id, chat_id):
+            return
+
+        if self.db.is_service_stopped() and not self.db.is_admin(user_id):
+            await self.api.send_message(chat_id, premium_card(emojis, "alert", "Bot Under Maintenance", [f"Services are temporarily paused. Support: @{esc_html(self.db.get_owner_username())}"]))
+            return
+
+        if text.startswith("/start"):
+            self.states.pop(user_id, None)
+            # First-time intro sticker/emoji splash (2s auto-delete)
+            if int(user.get("seen_intro", 0)) == 0 and self.db.get_int("start_intro_enabled", 1) == 1:
+                self.db.conn.execute("UPDATE users SET seen_intro = 1 WHERE user_id = ?", (user_id,))
+                self.db.conn.commit()
+                st_id = self.db.get_setting("start_intro_sticker_id", "")
+                em_txt = self.db.get_setting("start_intro_emoji", "")
+                try:
+                    sent_intro = await self.api.send_sticker(chat_id, st_id) if st_id else (await self.api.send_message(chat_id, em_txt) if em_txt else None)
+                    if sent_intro and sent_intro.get("message_id"):
+                        await asyncio.sleep(2.0)
+                        await self.api.delete_message(chat_id, int(sent_intro["message_id"]))
+                except Exception:
+                    pass
+
+            missing = await self.check_fsub(user_id)
+            if missing:
+                await self.send_fsub_gate(chat_id, missing)
+                return
+            await self._post_verification_rewards(chat_id, user_id)
+
+            if redeem_arg:
+                await self._process_promo_claim(chat_id, user_id, redeem_arg)
+            await self.show_main_menu(chat_id, user_id, with_splash=True)
+            return
+
+        # User active states
+        st = self.states.get(user_id)
+        if not st:
+            return
+        step = st.get("step")
+
+        if step == "order_link" and text:
+            svc = self.db.get_service(int(st["service_id"]))
+            if not svc:
+                self.states.pop(user_id, None)
+                return
+            st["step"] = "order_qty"
+            st["link"] = text
+            rate = calculate_selling_rate(float(svc["provider_rate"]), self.db.get_margin_percent(), self.db.get_currency_multiplier())
+            await self.api.send_message(
+                chat_id,
+                premium_card(
+                    emojis,
+                    "cart",
+                    f"Step 2/2 — Send Quantity (#{svc['service_id']})",
+                    [
+                        f"Target: <code>{esc_html(text)}</code>",
+                        f"Rate: <b>₹{rate:.2f} / 1,000</b>",
+                        f"Allowed Range: <b>{svc['min_qty']:,}</b> to <b>{svc['max_qty']:,}</b>",
+                    ],
+                ),
+                reply_markup=markup([[btn("Cancel", callback_data="menu:home", style="danger")]]),
+            )
+            return
+
+        if step == "order_qty":
+            svc = self.db.get_service(int(st["service_id"]))
+            if not svc:
+                self.states.pop(user_id, None)
+                return
+            if not text.isdigit():
+                await self.api.send_message(chat_id, quote("Enter a numeric quantity (e.g. <code>1000</code>)."))
+                return
+            qty = int(text)
+            if qty < int(svc["min_qty"]) or qty > int(svc["max_qty"]):
+                await self.api.send_message(chat_id, quote(f"Quantity must be between <b>{svc['min_qty']:,}</b> and <b>{svc['max_qty']:,}</b>."))
+                return
+            _, charged, _ = calculate_order_pricing(float(svc["provider_rate"]), self.db.get_margin_percent(), qty, self.db.get_currency_multiplier())
+            bal = self.db.get_user(user_id)["balance"]
+            if bal < charged:
+                short = round(charged - bal, 2)
+                self.states.pop(user_id, None)
+                await self.api.send_message(
+                    chat_id,
+                    premium_card(emojis, "cross", "Insufficient Wallet Balance", [f"Order Total: <b>₹{charged:.2f}</b>", f"Your Balance: <b>₹{bal:.2f}</b>", f"Need <b>₹{short:.2f}</b> more."]),
+                    reply_markup=markup([[btn(f"Add ₹{config.fmt_num(max(config.MIN_DEPOSIT_INR, short))} Now", callback_data=f"dep:amt:{max(config.MIN_DEPOSIT_INR, short)}", style="success", emojis=emojis, icon_key="wallet")], [btn("Main Menu", callback_data="menu:home", style="danger")]]),
+                )
+                return
+            st["step"] = "order_confirm"
+            st["quantity"] = qty
+            await self.api.send_message(
+                chat_id,
+                premium_card(
+                    emojis,
+                    "fire",
+                    "Confirm Your Order",
+                    [
+                        f"Service: <b>#{svc['service_id']} — {esc_html(svc['name'])}</b>",
+                        f"Target: <code>{esc_html(st['link'])}</code>",
+                        f"Quantity: <b>{qty:,}</b>",
+                        f"Total Payable: <b>₹{charged:.2f}</b>",
+                        f"Fulfillment Window: <b>{esc_html(self.db.get_waiting_period())}</b>",
+                    ],
+                ),
+                reply_markup=markup([
+                    [btn(f"Confirm & Pay ₹{charged:.2f}", callback_data="order:confirm", style="success", emojis=emojis, icon_key="check")],
+                    [btn("Cancel", callback_data="menu:home", style="danger", emojis=emojis, icon_key="cross")],
+                ]),
+            )
+            return
+
+        if step == "user_redeem" and text:
+            self.states.pop(user_id, None)
+            await self._process_promo_claim(chat_id, user_id, text)
+            return
+
+        if step == "user_search" and text:
+            self.states.pop(user_id, None)
+            results = self.db.search_services(text, 8)
+            margin = self.db.get_margin_percent()
+            mult = self.db.get_currency_multiplier()
+            if not results:
+                await self.api.send_message(chat_id, quote("No matching services found."), reply_markup=markup([[btn("Browse Apps", callback_data="menu:apps", style="primary"), btn("Main Menu", callback_data="menu:home", style="danger")]]))
+                return
+            rows = [
+                [btn(f"#{s['service_id']} • ₹{calculate_selling_rate(float(s['provider_rate']), margin, mult):.2f}/1K — {s['name'][:26]}", callback_data=f"svc:{s['service_id']}:{s['app_key']}:{s['sub_key']}", style="primary", emojis=emojis, icon_key="bolt")]
+                for s in results
+            ]
+            rows.append([btn("Main Menu", callback_data="menu:home", style="danger")])
+            await self.api.send_message(chat_id, premium_card(emojis, "fire", f"Search Results: {text}", [f"Found <b>{len(results)}</b> matching packages."]), reply_markup=markup(rows))
+            return
+
+        if step == "user_support":
+            self.states.pop(user_id, None)
+            owner_id = self.db.get_super_owner_id()
+            ticket_body = text or (message.get("caption") or "[Photo Attachment]")
+            card = premium_card(
+                emojis,
+                "support",
+                "New Support Ticket",
+                [
+                    f"From: <b>{esc_html(user['full_name'])}</b> (@{esc_html(user['username'] or 'none')})",
+                    f"User ID: <code>{user_id}</code>",
+                    f"Message: {esc_html(ticket_body)}",
+                ],
+            )
+            rkb = markup([[btn(f"Reply to {user_id}", callback_data=f"adm:reply_ticket:{user_id}", style="success", emojis=emojis, icon_key="support")]])
+            try:
+                if message.get("photo"):
+                    await self.api.send_photo(owner_id, message["photo"][-1]["file_id"], card, reply_markup=rkb)
+                else:
+                    await self.api.send_message(owner_id, card, reply_markup=rkb)
+            except Exception:
+                pass
+            await self.send_log("#SUPPORT_TICKET", "support", user, [("Message", ticket_body[:160])])
+            await self.api.send_message(chat_id, premium_card(emojis, "check", "Ticket Submitted", ["Your support request has been sent to the Admin. You will receive a reply here shortly."]), reply_markup=markup([[btn("Main Menu", callback_data="menu:home", style="primary")]]))
+            return
+
+    async def _process_promo_claim(self, chat_id: int, user_id: int, code: str) -> None:
+        emojis = self.db.get_emojis()
+        ok, msg_or_code, amt = self.db.claim_promo(code, user_id)
+        if not ok:
+            await self.api.send_message(chat_id, premium_card(emojis, "cross", "Promo Failed", [esc_html(msg_or_code)]), reply_markup=markup([[btn("Main Menu", callback_data="menu:home", style="primary")]]))
+            return
+        bal = self.db.get_user(user_id)["balance"]
+        await self.send_log("#PROMO_CLAIMED", "gift", self.db.get_user(user_id), [("Code", msg_or_code), ("Credited", f"₹{amt:.2f}"), ("New Balance", f"₹{bal:.2f}")])
+        await self.api.send_message(chat_id, premium_card(emojis, "gift", "Gift Code Redeemed!", [f"Code: <code>{msg_or_code}</code>", f"Credited: <b>+₹{amt:.2f}</b>", f"New Wallet Balance: <b>₹{bal:.2f}</b>"]), reply_markup=markup([[btn("Order Services", callback_data="menu:apps", style="success", emojis=emojis, icon_key="cart"), btn("Main Menu", callback_data="menu:home", style="primary")]]))
+
+    async def _show_dep_numpad(self, chat_id: int, msg_id: int | None, val: str) -> None:
+        emojis = self.db.get_emojis()
+        text = premium_card(emojis, "wallet", "Enter Custom Deposit Amount", [f"Amount: <b>₹{val or '0'}</b>", f"Minimum Deposit: <b>₹{config.MIN_DEPOSIT_INR:g}</b>"])
+        await self._send_or_edit(chat_id, msg_id, text, build_numpad("dep_pad", emojis, back_cb="menu:deposit", back_label="Quick Packs"))
+
+    async def _alert_admins_new_order(self, order: dict[str, Any], user: dict[str, Any]) -> None:
+        emojis = self.db.get_emojis()
+        card = premium_card(
+            emojis,
+            "clock",
+            f"NEW MANUAL ORDER #{order['order_code']}",
+            [
+                f"Customer: <b>{esc_html(user['full_name'])}</b> (<code>{user['user_id']}</code>)",
+                f"Service ID: <code>#{order['service_id']}</code> — {esc_html(order['service_name'])}",
+                f"Target Link: <code>{esc_html(order['link'])}</code>",
+                f"Quantity: <b>{order['quantity']:,}</b>",
+                f"User Paid: <b>₹{order['charged_amount']:.2f}</b> | Cost: <b>₹{order['provider_cost']:.2f}</b> | Profit: <b>₹{order['profit']:.2f}</b>",
+            ],
+            footer="Fulfill manually on smmvault.in, then update status below:",
+        )
+        kb = markup([
+            [
+                btn("Mark Processing", callback_data=f"adm:ord:{order['order_code']}:processing", style="primary", emojis=emojis, icon_key="clock"),
+                btn("Mark Completed", callback_data=f"adm:ord:{order['order_code']}:completed", style="success", emojis=emojis, icon_key="check"),
+            ],
+            [btn("Cancel & Refund Wallet", callback_data=f"adm:ord:{order['order_code']}:refunded", style="danger", emojis=emojis, icon_key="cross")],
+        ])
+        for aid in self.db.list_admin_ids("orders"):
+            try:
+                await self.api.send_message(aid, card, reply_markup=kb)
+            except Exception:
+                continue
+
+    # ==================== AUTO-BACKUP BACKGROUND WORKER ====================
+    async def auto_backup_loop(self) -> None:
+        while True:
+            mins = self.db.get_int("auto_backup_mins", 0)
+            if mins <= 0:
+                await asyncio.sleep(60)
+                continue
+            await asyncio.sleep(max(60, mins * 60))
+            if self.db.get_int("auto_backup_mins", 0) <= 0:
+                continue
+            target_ch = self.db.get_int("backup_channel_id", 0) or self.db.get_int("log_channel_id", 0)
+            if not target_ch:
+                continue
+            try:
+                raw, counts = export_full_memory_json(self.db)
+                fname = f"AUTO_BACKUP_{config.now_ist().strftime('%Y%m%d_%H%M')}.json"
+                cap = quote(f"Auto Memory Backup — Users: <b>{counts.get('users', 0)}</b> | Orders: <b>{counts.get('orders', 0)}</b> | {config.full_date_ist()}")
+                await self.api.send_document_bytes(target_ch, raw, fname, caption=cap, mime_type="application/json")
+            except Exception as exc:
+                logger.warning("Auto-backup failed: %s", exc)
+
+    async def _safe_call(self, coro: Any) -> None:
+        try:
+            await coro
+        except Exception:
+            logger.exception("Update handler error")
+
+    async def run(self) -> None:
+        me = await self.api.get_me()
+        logger.info("Started @%s (%s) — Enterprise SMMVault Read-Only + FamGateway UPI", me.get("username", "bot"), config.BOT_NAME)
+
+        if self.db.count_services() == 0:
+            try:
+                items = await fetch_smmvault_services()
+                synced = self.db.replace_services(items)
+                logger.info("Initial SMMVault read-only sync loaded %d services.", synced)
+            except Exception as exc:
+                logger.warning("Initial sync skipped: %s", exc)
+
+        asyncio.create_task(self.auto_backup_loop())
+        offset = 0
+        try:
+            while True:
+                try:
+                    updates = await self.api.get_updates(offset=offset, timeout=25)
+                except Exception as exc:
+                    logger.warning("Polling retry: %s", exc)
+                    await asyncio.sleep(3)
+                    continue
+                for upd in updates:
+                    offset = max(offset, int(upd["update_id"]) + 1)
+                    if "callback_query" in upd:
+                        asyncio.create_task(self._safe_call(self.handle_callback(upd["callback_query"])))
+                    elif "message" in upd:
+                        asyncio.create_task(self._safe_call(self.handle_message(upd["message"])))
+        finally:
+            await self.api.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(SmmVaultEnterpriseBot().run())
+`;
+
+  const readmeMd = `# ${config.botName} — Enterprise Telegram SMM Reseller Bot
+
+Production-ready Python Telegram Bot featuring:
+- **App-First 3-Level Service Menu**: Social App (Telegram, Instagram, YouTube, Facebook, TikTok, WhatsApp, Twitter/X, Snapchat, More Apps) -> Sub-Service Type (Members, Post Views, Reactions, Followers, Likes, etc.) -> Synced SMMVault Packages.
+- **Strictly Read-Only SMMVault Integration**: Only calls \`action=services\` to sync catalog & base prices. Zero automated order execution — all orders are manually fulfilled with dynamic Profit Margin %.
+- **FamGateway Zero-Fee Automated UPI**: Local crisp QR PNG, HTTPS Checkout button, **Live Animated Payment Detection Progress Bar**, and automatic **Official PNG Photo Receipt + A4 PDF Invoice** delivery.
+- **Full Action Log Channel + Dedicated Backup Channel + Memory Export/Revive (\`.json\`)**: Every join, QR, deposit, order, status update, promo, ban & admin change is logged cleanly.
+- **Enterprise Categorized Admin Control Room**: Stop/Restart Services (Maintenance Mode), Add/Remove Admins with **12 Split Granular Powers**, Force-Subscribe Manager, Promo Codes + 1-Tap Broadcast, Referral & VIP Progress, Targeted Broadcast, Paginated 3D Custom Emoji Editor, Receipt Brand Logo Upload & Factory Wipe Numpad.
+
+## Quick Setup / EC2 Update
+
+\`\`\`bash
+cd ~/SMMbyLAKSHMAN
+git pull
+source venv/bin/activate
+pip install -r python_bot/requirements.txt
+cd python_bot
+cp -n .env.example .env
+nano .env
+python bot.py
+\`\`\`
+
+## Post-Start Admin Setup Checklist
+1. Open your bot and send \`/admin\`.
+2. Go to **Orders & Catalog -> Sync SMMVault Catalog Now** to load and auto-categorize all services into Social App folders.
+3. Go to **Logs & Backup -> Set Log Channel** and forward a message from your private Log Channel (make sure bot is Admin there).
+4. Optional: Set a **Backup Channel**, enable **Auto-Backup Timer**, and upload your **Receipt Brand Logo**.
+5. Use \`/getemoji\` on any Telegram Premium animated emoji to grab its ID and paste it inside **Broadcast & UI -> Edit 3D Custom Emojis**.
+`;
+
+  return [
+    { path: 'admin_handlers.py', language: 'python', description: 'Categorized Admin Control Room with 12 Split Powers, Log/Backup Channels, Memory Revive, Promos & F-Sub', content: adminHandlersPy },
+    { path: 'bot.py', language: 'python', description: 'Main async bot runner with App-First Services Tree, Live UPI Progress Bar & PNG/PDF Receipts', content: botPy },
+    { path: 'README.md', language: 'markdown', description: 'EC2 deployment, upgrade & post-start admin setup guide', content: readmeMd },
+  ];
+}

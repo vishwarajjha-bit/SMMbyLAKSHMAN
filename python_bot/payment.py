@@ -1,16 +1,28 @@
-"""FamGateway Zero-Fee Automated UPI Payment integration using official PyPI SDK (famgateway)."""
+"""FamGateway Zero-Fee Automated UPI Payment client with local QR rendering & live progress polling."""
 
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
-from typing import Any, Callable, Awaitable
+from typing import Any, Awaitable, Callable
 
+import qrcode
 from famgateway import FamGateway, FamGatewayError
 
 import config
 
 logger = logging.getLogger(__name__)
+
+
+def render_upi_qr_png(upi_intent: str) -> bytes:
+    """Render a crisp high-contrast PNG QR directly from FamGateway's upi_intent string."""
+    qr = qrcode.QRCode(box_size=10, border=4)
+    qr.add_data(upi_intent)
+    qr.make(fit=True)
+    bio = io.BytesIO()
+    qr.make_image(fill_color="black", back_color="white").save(bio, format="PNG")
+    return bio.getvalue()
 
 
 class FamPaymentClient:
@@ -24,42 +36,69 @@ class FamPaymentClient:
         return self._client
 
     async def create_upi_order(self, amount: float, customer_name: str) -> dict[str, Any]:
-        """Create a dynamic UPI QR & checkout session via FamGateway (runs off-loop)."""
         client = self._require_client()
 
         def _create() -> dict[str, Any]:
             order = client.create_order(amount=round(amount, 2), customer_name=customer_name)
+            qr_bytes = render_upi_qr_png(order.upi_intent)
             return {
                 "order_id": order.order_id,
                 "qr_url": order.qr_url,
+                "qr_bytes": qr_bytes,
                 "checkout_url": order.checkout_url,
                 "upi_intent": order.upi_intent,
                 "amount": round(amount, 2),
             }
 
-        try:
-            return await asyncio.to_thread(_create)
-        except FamGatewayError as exc:
-            raise RuntimeError(f"FamGateway Error: {exc}") from exc
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                return await asyncio.to_thread(_create)
+            except (FamGatewayError, Exception) as exc:
+                last_exc = exc
+                if attempt == 0:
+                    await asyncio.sleep(1.5)
+        raise RuntimeError(f"FamGateway Error: {last_exc}")
 
-    async def poll_until_settled(
+    async def poll_with_progress(
         self,
         order_id: str,
+        is_still_pending: Callable[[], bool],
+        on_progress: Callable[[int, int, str, str], Awaitable[None]],
         on_paid: Callable[[str, str, float], Awaitable[None]],
         on_expired: Callable[[], Awaitable[None]],
         timeout_seconds: int = 600,
         interval_seconds: int = 3,
     ) -> None:
-        """
-        Poll public-safe FamGateway checkout-status every 3 seconds without blocking the bot.
-        Automatically triggers on_paid(utr, sender_name, amount) or on_expired().
-        """
+        """Poll FamGateway every 3s while driving a live animated scanning progress bar."""
         client = self._require_client()
+        stages = [
+            "Scanning UPI Gateway...",
+            "Checking Bank Settlement...",
+            "Verifying Transaction UTR...",
+            "Listening for Instant Confirmation...",
+        ]
         elapsed = 0
+        tick = 0
 
         while elapsed < timeout_seconds:
             await asyncio.sleep(interval_seconds)
             elapsed += interval_seconds
+            tick += 1
+
+            if not is_still_pending():
+                return
+
+            if tick % 2 == 0:
+                pos = (tick // 2) % 10 + 1
+                anim_bar = "▰" * pos + "▱" * (10 - pos)
+                stage_txt = stages[(tick // 2) % len(stages)]
+                rem_s = max(0, timeout_seconds - elapsed)
+                try:
+                    await on_progress(rem_s, pos, anim_bar, stage_txt)
+                except Exception:
+                    pass
+
             try:
                 status = await asyncio.to_thread(client.get_status, order_id)
                 if getattr(status, "is_paid", False):

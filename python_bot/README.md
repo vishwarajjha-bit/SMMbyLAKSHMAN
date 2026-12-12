@@ -1,21 +1,28 @@
-# SMMVault Prime — Premium Python Telegram SMM Reseller Bot
+# SMMVault Prime — Enterprise Telegram SMM Reseller Bot
 
-A production-ready Telegram Reseller Bot designed for **SMMVault** (strictly read-only catalog sync, zero automated ordering) with **FamGateway Zero-Fee Automated UPI Payments**, **Telegram Bot API 9.4 Colored Buttons**, **3D Animated Premium Emojis**, and **Quoted Replies**.
+Production-ready Python Telegram Bot featuring:
+- **App-First 3-Level Service Menu**: Social App (Telegram, Instagram, YouTube, Facebook, TikTok, WhatsApp, Twitter/X, Snapchat, More Apps) -> Sub-Service Type (Members, Post Views, Reactions, Followers, Likes, etc.) -> Synced SMMVault Packages.
+- **Strictly Read-Only SMMVault Integration**: Only calls `action=services` to sync catalog & base prices. Zero automated order execution — all orders are manually fulfilled with dynamic Profit Margin %.
+- **FamGateway Zero-Fee Automated UPI**: Local crisp QR PNG, HTTPS Checkout button, **Live Animated Payment Detection Progress Bar**, and automatic **Official PNG Photo Receipt + A4 PDF Invoice** delivery.
+- **Full Action Log Channel + Dedicated Backup Channel + Memory Export/Revive (`.json`)**: Every join, QR, deposit, order, status update, promo, ban & admin change is logged cleanly.
+- **Enterprise Categorized Admin Control Room**: Stop/Restart Services (Maintenance Mode), Add/Remove Admins with **12 Split Granular Powers**, Force-Subscribe Manager, Promo Codes + 1-Tap Broadcast, Referral & VIP Progress, Targeted Broadcast, Paginated 3D Custom Emoji Editor, Receipt Brand Logo Upload & Factory Wipe Numpad.
 
-## How It Works
-1. **Read-Only SMMVault Sync**: Admin clicks **Sync SMMVault** in `/admin` to fetch live services and base rates via `action=services`. No order placement API (`action=add`) exists in this codebase.
-2. **Dynamic Admin Profit Margin**: Set your margin % (default `+35%`) anytime from `/admin`. Every service rate updates immediately.
-3. **Automated UPI Deposits (FamGateway)**: Users tap **Add Funds (UPI)**, scan the dynamic QR or open their UPI app, and get auto-credited in 3–5 seconds with zero gateway fees.
-4. **Manual Fulfillment Queue (4–5 Hours Waiting Period)**: When a user orders, their wallet balance is deducted, they receive a quoted order receipt with a **4–5 Hours** waiting period, and you receive an instant Admin alert with Customer Link, SMMVault Service ID, Quantity, Paid Amount, Provider Cost, and Net Profit.
-5. **1-Tap Complete or Refund**: After placing the order manually on `smmvault.in`, tap **Mark Completed** (or **Cancel & Refund**) in Telegram to notify the user automatically.
+## Quick Setup / EC2 Update
 
-## Quick Setup (Python 3.10+)
 ```bash
-pip install -r requirements.txt
-cp .env.example .env
-# Edit .env and add BOT_TOKEN, ADMIN_IDS, SMMVAULT_API_KEY (read-only), FAMGATEWAY_API_KEY
+cd ~/SMMbyLAKSHMAN
+git pull
+source venv/bin/activate
+pip install -r python_bot/requirements.txt
+cd python_bot
+cp -n .env.example .env
+nano .env
 python bot.py
 ```
 
-## Customizing 3D Animated Premium Emojis
-Make sure your Bot Token is created using a Telegram Premium account. Then send `/getemoji` followed by any 3D animated custom emoji to your bot — it extracts the `custom_emoji_id` and lets you assign it to any button or message icon in one tap!
+## Post-Start Admin Setup Checklist
+1. Open your bot and send `/admin`.
+2. Go to **Orders & Catalog -> Sync SMMVault Catalog Now** to load and auto-categorize all services into Social App folders.
+3. Go to **Logs & Backup -> Set Log Channel** and forward a message from your private Log Channel (make sure bot is Admin there).
+4. Optional: Set a **Backup Channel**, enable **Auto-Backup Timer**, and upload your **Receipt Brand Logo**.
+5. Use `/getemoji` on any Telegram Premium animated emoji to grab its ID and paste it inside **Broadcast & UI -> Edit 3D Custom Emojis**.
