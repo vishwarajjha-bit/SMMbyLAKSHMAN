@@ -234,8 +234,9 @@ class Database:
             "auto_backup_mins": "0",
             "brand_logo_enabled": "1",
             "start_intro_enabled": "1",
-            "start_intro_emoji": "",
+            "start_intro_emoji": '<tg-emoji emoji-id="5357315181649076022">✨</tg-emoji>',
             "start_intro_sticker_id": "",
+            "start_intro_duration": "5.0",
             "emojis_json": json.dumps({k: list(v) for k, v in config.DEFAULT_EMOJIS.items()}),
         }
         for key, value in defaults.items():
@@ -361,6 +362,23 @@ class Database:
     def get_owner_username(self) -> str:
         return self.get_support_username()
 
+    def get_start_intro_duration(self) -> float:
+        val = self.get_float("start_intro_duration", 5.0)
+        return round(max(0.5, min(30.0, val)), 1)
+
+    def set_start_intro_duration(self, seconds: float) -> float:
+        clamped = round(max(0.5, min(30.0, float(seconds))), 1)
+        self.set_setting("start_intro_duration", f"{clamped:g}")
+        return clamped
+
+    def get_start_intro_config(self) -> dict[str, Any]:
+        return {
+            "enabled": self.get_int("start_intro_enabled", 1) == 1,
+            "sticker_id": self.get_setting("start_intro_sticker_id", "").strip(),
+            "emoji": self.get_setting("start_intro_emoji", "").strip(),
+            "duration": self.get_start_intro_duration(),
+        }
+
     def is_service_stopped(self) -> bool:
         return self.get_int("service_stopped", 0) == 1
 
@@ -413,6 +431,18 @@ class Database:
             return {int(x) for x in raw} if isinstance(raw, list) else set()
         except Exception:
             return set()
+
+    def is_service_hidden(self, service_id: int) -> bool:
+        return int(service_id) in self.get_hidden_services()
+
+    def set_hidden_service(self, service_id: int, hide: bool) -> bool:
+        hidden = self.get_hidden_services()
+        if hide:
+            hidden.add(int(service_id))
+        else:
+            hidden.discard(int(service_id))
+        self.set_setting("hidden_services_json", json.dumps(sorted(hidden)))
+        return hide
 
     def toggle_hidden_service(self, service_id: int) -> bool:
         hidden = self.get_hidden_services()
@@ -1244,6 +1274,56 @@ class Database:
         ).fetchall()
         out = [dict(r) for r in rows if int(r["service_id"]) not in hidden]
         return out[:limit]
+
+    def get_all_app_counts(self) -> dict[str, tuple[int, int]]:
+        """Return {app_key: (total_services, hidden_services)} for Admin visibility manager."""
+        hidden = self.get_hidden_services()
+        rows = self.conn.execute("SELECT service_id, app_key FROM services_cache").fetchall()
+        totals: dict[str, int] = {}
+        hid: dict[str, int] = {}
+        for r in rows:
+            k = str(r["app_key"])
+            totals[k] = totals.get(k, 0) + 1
+            if int(r["service_id"]) in hidden:
+                hid[k] = hid.get(k, 0) + 1
+        return {k: (totals[k], hid.get(k, 0)) for k in totals}
+
+    def get_all_subservice_counts(self, app_key: str) -> dict[str, tuple[int, int]]:
+        """Return {sub_key: (total_services, hidden_services)} for Admin visibility manager."""
+        hidden = self.get_hidden_services()
+        rows = self.conn.execute(
+            "SELECT service_id, sub_key FROM services_cache WHERE app_key = ?",
+            (app_key,),
+        ).fetchall()
+        totals: dict[str, int] = {}
+        hid: dict[str, int] = {}
+        for r in rows:
+            k = str(r["sub_key"])
+            totals[k] = totals.get(k, 0) + 1
+            if int(r["service_id"]) in hidden:
+                hid[k] = hid.get(k, 0) + 1
+        return {k: (totals[k], hid.get(k, 0)) for k in totals}
+
+    def list_all_services_by_app_sub(self, app_key: str, sub_key: str) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM services_cache WHERE app_key = ? AND sub_key = ? ORDER BY provider_rate ASC",
+            (app_key, sub_key),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def search_all_services(self, query: str, limit: int = 12) -> list[dict[str, Any]]:
+        clean_q = query.strip().lstrip("#")
+        q = f"%{clean_q}%"
+        rows = self.conn.execute(
+            """
+            SELECT * FROM services_cache
+            WHERE name LIKE ? OR category LIKE ? OR CAST(service_id AS TEXT) = ?
+            ORDER BY provider_rate ASC
+            LIMIT ?
+            """,
+            (q, q, clean_q, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
 
     def get_service(self, service_id: int) -> dict[str, Any] | None:
         row = self.conn.execute("SELECT * FROM services_cache WHERE service_id = ?", (service_id,)).fetchone()

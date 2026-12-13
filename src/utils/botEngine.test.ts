@@ -248,6 +248,27 @@ test('buildPythonBotFiles generates 15-file enterprise bundle with Dynamic Coins
   assert.doesNotMatch(adminPy, /All 12 Powers|\/12 Powers/);
   assert.match(configPy, /DEFAULT_HIDDEN_SERVICES:\s*list\[int\]\s*=\s*\[12624,\s*12928\]/);
   assert.match(dbPy, /def _apply_default_hidden_services/);
+  assert.match(dbPy, /def is_service_hidden/);
+  assert.match(dbPy, /def get_all_app_counts/);
+  assert.match(dbPy, /def list_all_services_by_app_sub/);
+  assert.match(dbPy, /def search_all_services/);
+  assert.match(adminPy, /adm:hide_apps/);
+  assert.match(adminPy, /adm:hide_search/);
+  assert.match(adminPy, /adm:hide_list:0/);
+  assert.match(adminPy, /adm:hide_tog:/);
+  assert.match(adminPy, /action == "quick_hide"/);
+  assert.match(botPy, /adm:quick_hide:/);
+  assert.match(botPy, /Admin: Hide from Users/);
+  assert.match(botPy, /self\.db\.is_service_hidden/);
+  assert.match(dbPy, /"start_intro_duration":\s*"5\.0"/);
+  assert.match(dbPy, /def get_start_intro_config/);
+  assert.match(dbPy, /def set_start_intro_duration/);
+  assert.match(adminPy, /adm:intro_duration/);
+  assert.match(adminPy, /adm:intro_preview/);
+  assert.match(adminPy, /adm:intro_reset/);
+  assert.match(botPy, /async def _preload_user_pfp/);
+  assert.match(botPy, /asyncio\.create_task\(self\._preload_user_pfp\(user_id\)\)/);
+  assert.match(botPy, /preloaded_dp_id=preloaded_dp_id/);
   assert.doesNotMatch(botPy, /config\.fmt_coins\([^)]+\)\s+\{.*cn|config\.fmt_coins\([^)]+\)\s+\{self\.db\.get_coin_name\(\)\}/);
 
   // Reflects dynamic config values

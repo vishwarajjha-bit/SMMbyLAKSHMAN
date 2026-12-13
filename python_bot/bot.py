@@ -17,6 +17,7 @@ import logging
 import math
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -48,7 +49,31 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         self.payments = FamPaymentClient(config.FAMGATEWAY_API_KEY)
         self.states: dict[int, dict[str, Any]] = {}
         self.poll_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._pfp_cache: dict[int, dict[str, Any]] = {}
         self._last_offset: int = self.db.get_int("last_update_id", 0)
+
+    async def _preload_user_pfp(self, user_id: int) -> tuple[str | None, bytes | None]:
+        """Download user's live Telegram profile photo in background & cache both file_id and raw bytes."""
+        dp_id: str | None = None
+        dp_bytes: bytes | None = None
+        try:
+            dp_id = await self.api.get_user_profile_photo_id(user_id)
+            if dp_id:
+                dp_bytes = await self.api.download_file_bytes(dp_id)
+        except Exception:
+            dp_id = dp_id or None
+            dp_bytes = None
+        if len(self._pfp_cache) > 500:
+            oldest_key = next(iter(self._pfp_cache))
+            self._pfp_cache.pop(oldest_key, None)
+        self._pfp_cache[user_id] = {"file_id": dp_id, "bytes": dp_bytes, "ts": time.monotonic()}
+        return dp_id, dp_bytes
+
+    async def _get_cached_or_fetch_pfp(self, user_id: int, max_age_sec: float = 900.0) -> tuple[str | None, bytes | None]:
+        entry = self._pfp_cache.get(user_id)
+        if entry and (time.monotonic() - float(entry.get("ts", 0.0))) <= max_age_sec:
+            return entry.get("file_id"), entry.get("bytes")
+        return await self._preload_user_pfp(user_id)
 
     async def _send_or_edit(
         self,
@@ -192,6 +217,8 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         user_id: int,
         message_id: int | None = None,
         with_splash: bool = False,
+        preloaded_dp_id: str | None = None,
+        pfp_already_checked: bool = False,
     ) -> None:
         emojis = self.db.get_emojis()
         user = self.db.get_user(user_id)
@@ -254,7 +281,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         kb = markup(rows)
 
         if with_splash and message_id is None:
-            dp_id = await self.api.get_user_profile_photo_id(user_id)
+            dp_id = preloaded_dp_id if pfp_already_checked else await self.api.get_user_profile_photo_id(user_id)
             if dp_id:
                 try:
                     await self.api.send_photo(chat_id, dp_id, text, reply_markup=kb)
@@ -659,7 +686,9 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
     ) -> None:
         svc = self.db.get_service(service_id)
         emojis = self.db.get_emojis()
-        if not svc:
+        is_hidden = self.db.is_service_hidden(service_id)
+        can_manage = self._can(user_id, "catalog")
+        if not svc or (is_hidden and not can_manage):
             await self.show_apps_menu(chat_id, message_id)
             return
         user = self.db.get_user(user_id)
@@ -675,22 +704,34 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             f"Estimated Wait: <b>{esc_html(wait_txt)}</b>",
             f"Your Wallet: <b>{self.db.fmt_coins(bal)}</b>",
         ]
+        if is_hidden:
+            lines.insert(0, "⚠️ <b>STATUS: HIDDEN FROM CUSTOMERS (Admin Preview Only)</b>")
         if disc["discount_pct"] > 0:
             lines.insert(3, f"Active Discount: <b>-{disc['discount_pct']:g}% OFF ({esc_html(disc['tier_label'])})</b>")
         is_fav = self.db.is_favorite(user_id, service_id)
         text = premium_card(emojis, "fire", f"Service #{svc['service_id']}", lines)
-        kb = markup([
+        rows = [
             [btn("Place Order Now", callback_data=f"buy:{svc['service_id']}", style="success", emojis=emojis, icon_key="check")],
             [
                 btn("Bulk Multi-Link Order", callback_data=f"bulk:{svc['service_id']}", style="primary", emojis=emojis, icon_key="bolt"),
                 btn("★ Saved Favorite" if is_fav else "⭐ Save Favorite", callback_data=f"fav:tog:{svc['service_id']}:{app_key}:{sub_key}", style="success" if is_fav else "primary"),
             ],
-            [
-                btn("Back to Packages", callback_data=f"sub:{app_key}:{sub_key}:0", style="primary", emojis=emojis, icon_key="cart"),
-                btn("Main Menu", callback_data="menu:home", style="danger", emojis=emojis, icon_key="crown"),
-            ],
+        ]
+        if can_manage:
+            rows.append([
+                btn(
+                    "✅ Admin: Unhide for Users" if is_hidden else "🚫 Admin: Hide from Users",
+                    callback_data=f"adm:quick_hide:{svc['service_id']}:{app_key}:{sub_key}",
+                    style="success" if is_hidden else "danger",
+                    emojis=emojis,
+                    icon_key="alert",
+                )
+            ])
+        rows.append([
+            btn("Back to Packages", callback_data=f"sub:{app_key}:{sub_key}:0", style="primary", emojis=emojis, icon_key="cart"),
+            btn("Main Menu", callback_data="menu:home", style="danger", emojis=emojis, icon_key="crown"),
         ])
-        await self._send_or_edit(chat_id, message_id, text, kb)
+        await self._send_or_edit(chat_id, message_id, text, markup(rows))
 
     # ==================== ENTERPRISE FAMGATEWAY UPI + BONUS TIERS + GIFT BUY + PNG/PDF RECEIPT ====================
     async def show_deposit_menu(self, chat_id: int, user_id: int, message_id: int | None = None) -> None:
@@ -899,9 +940,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         buyer_username = str(buyer_rec.get("username") or "")
         buyer_photo_bytes: bytes | None = None
         try:
-            dp_fid = await self.api.get_user_profile_photo_id(buyer_uid)
-            if dp_fid:
-                buyer_photo_bytes = await self.api.download_file_bytes(dp_fid)
+            _, buyer_photo_bytes = await self._get_cached_or_fetch_pfp(buyer_uid)
         except Exception:
             buyer_photo_bytes = None
 
@@ -1328,8 +1367,8 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         if data.startswith("bulk:") and data != "bulk:confirm":
             sid = int(data.split(":")[1])
             svc = self.db.get_service(sid)
-            if not svc:
-                await self.api.answer_callback(cb_id, "Service unavailable.")
+            if not svc or self.db.is_service_hidden(sid):
+                await self.api.answer_callback(cb_id, "This service is currently unavailable.", show_alert=True)
                 return
             self.states[user_id] = {"step": "bulk_links", "service_id": sid}
             await self.api.answer_callback(cb_id)
@@ -1658,8 +1697,8 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         if data.startswith("buy:"):
             sid = int(data.split(":")[1])
             svc = self.db.get_service(sid)
-            if not svc:
-                await self.api.answer_callback(cb_id, "Service unavailable.")
+            if not svc or self.db.is_service_hidden(sid):
+                await self.api.answer_callback(cb_id, "This service is currently unavailable.", show_alert=True)
                 return
             self.states[user_id] = {"step": "order_link", "service_id": sid}
             await self.api.answer_callback(cb_id)
@@ -1678,8 +1717,8 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                 await self.api.answer_callback(cb_id, "Order not found.", show_alert=True)
                 return
             svc = self.db.get_service(int(prev["service_id"]))
-            if not svc:
-                await self.api.answer_callback(cb_id, "This service is no longer in the catalog.", show_alert=True)
+            if not svc or self.db.is_service_hidden(int(prev["service_id"])):
+                await self.api.answer_callback(cb_id, "This service is currently hidden or unavailable.", show_alert=True)
                 return
             rate_coins, _, _, disc = self._user_service_rate(user, svc)
             self.states[user_id] = {"step": "order_qty", "service_id": int(svc["service_id"]), "link": prev["link"]}
@@ -1963,21 +2002,51 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
 
         if text.startswith("/start"):
             self.states.pop(user_id, None)
-            # First-time intro sticker/emoji splash (2s auto-delete)
-            if int(user.get("seen_intro", 0)) == 0 and self.db.get_int("start_intro_enabled", 1) == 1:
+            if int(user.get("seen_intro", 0)) == 0:
                 self.db.conn.execute("UPDATE users SET seen_intro = 1 WHERE user_id = ?", (user_id,))
                 self.db.conn.commit()
-                st_id = self.db.get_setting("start_intro_sticker_id", "")
-                em_txt = self.db.get_setting("start_intro_emoji", "")
-                try:
-                    sent_intro = await self.api.send_sticker(chat_id, st_id) if st_id else (await self.api.send_message(chat_id, em_txt) if em_txt else None)
-                    if sent_intro and sent_intro.get("message_id"):
-                        await asyncio.sleep(2.0)
-                        await self.api.delete_message(chat_id, int(sent_intro["message_id"]))
-                except Exception:
-                    pass
 
-            missing = await self.check_fsub(user_id)
+            intro_cfg = self.db.get_start_intro_config()
+            preloaded_dp_id: str | None = None
+            pfp_checked = False
+            missing: list[dict[str, Any]] = []
+
+            if intro_cfg["enabled"]:
+                st_id = intro_cfg["sticker_id"]
+                em_txt = intro_cfg["emoji"] or tg_emoji(emojis, "welcome")
+                dur_sec = intro_cfg["duration"]
+                sent_intro: dict[str, Any] | None = None
+                try:
+                    sent_intro = await self.api.send_sticker(chat_id, st_id) if st_id else await self.api.send_message(chat_id, em_txt)
+                except Exception:
+                    sent_intro = None
+
+                # While the intro emoji/sticker stays on screen, download user PFP & check F-Sub in background
+                t_start = time.monotonic()
+                pfp_task = asyncio.create_task(self._preload_user_pfp(user_id))
+                fsub_task = asyncio.create_task(self.check_fsub(user_id))
+                try:
+                    preloaded_dp_id, _ = await pfp_task
+                    pfp_checked = True
+                except Exception:
+                    preloaded_dp_id = None
+                    pfp_checked = True
+                try:
+                    missing = await fsub_task
+                except Exception:
+                    missing = []
+
+                if sent_intro and sent_intro.get("message_id"):
+                    remaining = max(0.0, dur_sec - (time.monotonic() - t_start))
+                    if remaining > 0:
+                        await asyncio.sleep(remaining)
+                    try:
+                        await self.api.delete_message(chat_id, int(sent_intro["message_id"]))
+                    except Exception:
+                        pass
+            else:
+                missing = await self.check_fsub(user_id)
+
             if missing:
                 await self.send_fsub_gate(chat_id, missing)
                 return
@@ -1985,7 +2054,13 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
 
             if redeem_arg:
                 await self._process_promo_claim(chat_id, user_id, redeem_arg)
-            await self.show_main_menu(chat_id, user_id, with_splash=True)
+            await self.show_main_menu(
+                chat_id,
+                user_id,
+                with_splash=True,
+                preloaded_dp_id=preloaded_dp_id,
+                pfp_already_checked=pfp_checked,
+            )
             return
 
         # User active states

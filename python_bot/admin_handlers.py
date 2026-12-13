@@ -27,7 +27,7 @@ import re
 from typing import Any
 
 import config
-from catalog_tree import get_app_meta, ordered_app_keys
+from catalog_tree import get_app_meta, get_subservice_label, ordered_app_keys, ordered_sub_keys
 from memory_backup import export_full_memory_json, restore_full_memory_json
 from receipt_gen import generate_receipt_files
 from smm_sync import fetch_smmvault_services
@@ -166,8 +166,14 @@ class AdminHandlersMixin:
         if row3:
             rows.append(row3)
 
+        quick_row = []
+        if self._can(user_id, "catalog"):
+            hid_n = len(self.db.get_hidden_services())
+            quick_row.append(btn(f"Hide / Manage Services ({hid_n})", callback_data="adm:pin_hide", style="danger", emojis=emojis, icon_key="alert"))
         if self._can(user_id, "emojis"):
-            rows.append([btn(f"Edit All Bot Emojis ({len(emojis)})", callback_data="adm:emojis:0", style="primary", emojis=emojis, icon_key="star")])
+            quick_row.append(btn(f"Edit Bot Emojis ({len(emojis)})", callback_data="adm:emojis:0", style="primary", emojis=emojis, icon_key="star"))
+        if quick_row:
+            rows.append(quick_row)
 
         rows.append([btn("Back to User Menu", callback_data="menu:home", style="danger", emojis=emojis, icon_key="bolt")])
         await self._send_or_edit(chat_id, message_id, text, markup(rows))
@@ -302,7 +308,9 @@ class AdminHandlersMixin:
                 rows.append([btn(f"Force-Subscribe Manager ({fsub_cnt})", callback_data="adm:fsub", style="primary", emojis=emojis, icon_key="bolt")])
 
         elif cat == "ui":
-            intro_on = "ON" if self.db.get_int("start_intro_enabled", 1) == 1 else "OFF"
+            intro_cfg = self.db.get_start_intro_config()
+            intro_on = "ON" if intro_cfg["enabled"] else "OFF"
+            intro_dur = intro_cfg["duration"]
             sup_u = self.db.get_support_username()
             text = premium_card(
                 emojis,
@@ -311,7 +319,7 @@ class AdminHandlersMixin:
                 [
                     f"Support ID: <b>@{esc_html(sup_u)}</b>",
                     f"Configured 3D Emoji Slots: <b>{len(emojis)}</b>",
-                    f"First-Time /start Intro Effect: <b>{intro_on}</b>",
+                    f"/start Intro Splash: <b>{intro_on}</b> ({intro_dur:g}s auto-delete + bg PFP load)",
                 ],
                 footer="Send any custom emoji with /getemoji to extract its numeric ID.",
             )
@@ -320,7 +328,7 @@ class AdminHandlersMixin:
             if self._can(user_id, "emojis"):
                 rows.append([btn(f"Edit Support ID (@{sup_u})", callback_data="adm:set_support", style="success", emojis=emojis, icon_key="support")])
                 rows.append([btn(f"Edit All Bot Emojis ({len(emojis)})", callback_data="adm:emojis:0", style="primary", emojis=emojis, icon_key="star")])
-                rows.append([btn("First-Time /start Intro Settings", callback_data="adm:intro_menu", style="primary", emojis=emojis, icon_key="crown")])
+                rows.append([btn(f"/start Intro Emoji & Timer ({intro_dur:g}s)", callback_data="adm:intro_menu", style="primary", emojis=emojis, icon_key="crown")])
 
         elif cat == "logs":
             log_id = self.db.get_int("log_channel_id", 0)
@@ -619,17 +627,108 @@ class AdminHandlersMixin:
             await self._show_pin_hide_menu(chat_id, msg_id)
             return True
 
+        if action == "hide_apps" and self._can(user_id, "catalog"):
+            await self.api.answer_callback(cb_id)
+            await self._show_hide_apps_menu(chat_id, msg_id)
+            return True
+
+        if action == "hide_app" and len(parts) >= 3 and self._can(user_id, "catalog"):
+            await self.api.answer_callback(cb_id)
+            await self._show_hide_sub_menu(chat_id, msg_id, parts[2])
+            return True
+
+        if action == "hide_sub" and len(parts) >= 5 and self._can(user_id, "catalog"):
+            await self.api.answer_callback(cb_id)
+            page = int(parts[4]) if parts[4].isdigit() else 0
+            await self._show_hide_services_page(chat_id, msg_id, parts[2], parts[3], page)
+            return True
+
+        if action == "hide_tog" and len(parts) >= 6 and parts[2].isdigit() and self._can(user_id, "catalog"):
+            sid = int(parts[2])
+            app_k, sub_k = parts[3], parts[4]
+            page = int(parts[5]) if parts[5].isdigit() else 0
+            is_hid = self.db.toggle_hidden_service(sid)
+            svc = self.db.get_service(sid)
+            sname = (svc["name"][:40] if svc else f"#{sid}")
+            await self.api.answer_callback(cb_id, f"{'🚫 Hidden' if is_hid else '✅ Unhidden'} #{sid} from users!")
+            await self.send_log("#SERVICE_VISIBILITY", "alert", self.db.get_user(user_id), [("Service", f"#{sid} {sname}"), ("Action", "Hidden" if is_hid else "Unhidden")])
+            await self._show_hide_services_page(chat_id, msg_id, app_k, sub_k, page)
+            return True
+
+        if action == "hide_list" and self._can(user_id, "catalog"):
+            await self.api.answer_callback(cb_id)
+            page = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 0
+            await self._show_hidden_list_page(chat_id, msg_id, page)
+            return True
+
+        if action == "hide_unhide" and len(parts) >= 3 and parts[2].isdigit() and self._can(user_id, "catalog"):
+            sid = int(parts[2])
+            page = int(parts[3]) if len(parts) >= 4 and parts[3].isdigit() else 0
+            self.db.set_hidden_service(sid, False)
+            svc = self.db.get_service(sid)
+            sname = (svc["name"][:40] if svc else f"#{sid}")
+            await self.api.answer_callback(cb_id, f"✅ Unhidden #{sid} — visible to users again!")
+            await self.send_log("#SERVICE_VISIBILITY", "check", self.db.get_user(user_id), [("Service", f"#{sid} {sname}"), ("Action", "Unhidden")])
+            await self._show_hidden_list_page(chat_id, msg_id, page)
+            return True
+
+        if action == "hide_search" and self._can(user_id, "catalog"):
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": "adm_hide_search"}
+            await self._send_or_edit(
+                chat_id,
+                msg_id,
+                premium_card(
+                    emojis,
+                    "alert",
+                    "Search Service to Hide / Unhide",
+                    [
+                        "Send any <b>Service Name keyword</b> or <b>Service ID</b>:",
+                        "• Example: <code>Telegram Post Views</code>",
+                        "• Example: <code>Superinsta</code> or <code>12624</code>",
+                    ],
+                    footer="Tap any search result to instantly hide or unhide it from users!",
+                ),
+                markup([[btn("Cancel", callback_data="adm:pin_hide", style="danger")]]),
+            )
+            return True
+
+        if action == "hide_search_tog" and len(parts) >= 3 and parts[2].isdigit() and self._can(user_id, "catalog"):
+            sid = int(parts[2])
+            is_hid = self.db.toggle_hidden_service(sid)
+            svc = self.db.get_service(sid)
+            sname = (svc["name"][:40] if svc else f"#{sid}")
+            await self.api.answer_callback(cb_id, f"{'🚫 Hidden' if is_hid else '✅ Unhidden'} #{sid}!")
+            await self.send_log("#SERVICE_VISIBILITY", "alert", self.db.get_user(user_id), [("Service", f"#{sid} {sname}"), ("Action", "Hidden" if is_hid else "Unhidden")])
+            last_q = str(getattr(self, "_last_hide_search_by_admin", {}).get(user_id, "")).strip()
+            if last_q:
+                await self._show_hide_search_results(chat_id, msg_id, last_q)
+            else:
+                await self._show_pin_hide_menu(chat_id, msg_id)
+            return True
+
+        if action == "quick_hide" and len(parts) >= 5 and parts[2].isdigit() and self._can(user_id, "catalog"):
+            sid = int(parts[2])
+            app_k, sub_k = parts[3], parts[4]
+            is_hid = self.db.toggle_hidden_service(sid)
+            svc = self.db.get_service(sid)
+            sname = (svc["name"][:40] if svc else f"#{sid}")
+            await self.api.answer_callback(cb_id, f"{'🚫 Service hidden from all users!' if is_hid else '✅ Service visible to users again!'}", show_alert=True)
+            await self.send_log("#SERVICE_VISIBILITY", "alert", self.db.get_user(user_id), [("Service", f"#{sid} {sname}"), ("Action", "Hidden" if is_hid else "Unhidden")])
+            await self.show_service_detail(chat_id, user_id, sid, app_k, sub_k, msg_id)
+            return True
+
         if action in ("pin_prompt", "hide_prompt") and self._can(user_id, "catalog"):
             await self.api.answer_callback(cb_id)
             self.states[user_id] = {"step": f"adm_{action}"}
             is_pin = action == "pin_prompt"
-            title = "Pin / Unpin Best Seller" if is_pin else "Hide / Unhide Service"
+            title = "Pin / Unpin Best Seller" if is_pin else "Hide / Unhide by Service ID(s)"
             desc = (
                 "Send a numeric <b>Service ID</b> (e.g. <code>1042</code>) to toggle it in the <b>Best Sellers</b> menu."
                 if is_pin
-                else "Send a numeric <b>Service ID</b> (e.g. <code>1042</code>) to hide/unhide it from users."
+                else "Send one or multiple <b>Service IDs</b> (space/comma separated) to hide or unhide them from users:\n• Single: <code>12624</code>\n• Multiple: <code>12624 12928 1042</code>"
             )
-            await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "star", title, [desc]), markup([[btn("Cancel", callback_data="adm:pin_hide", style="danger")]]))
+            await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "star" if is_pin else "alert", title, [desc]), markup([[btn("Cancel", callback_data="adm:pin_hide", style="danger")]]))
             return True
 
         if action in ("set_margin", "set_wait", "set_mult") and self._can(user_id, "catalog"):
@@ -1367,19 +1466,76 @@ class AdminHandlersMixin:
         if action == "intro_toggle" and self._can(user_id, "emojis"):
             cur = self.db.get_int("start_intro_enabled", 1)
             self.db.set_setting("start_intro_enabled", "0" if cur == 1 else "1")
-            await self.api.answer_callback(cb_id, "Toggled /start intro effect.")
+            await self.api.answer_callback(cb_id, "Toggled /start intro splash.")
             await self._show_intro_menu(chat_id, msg_id)
             return True
 
         if action == "intro_set" and self._can(user_id, "emojis"):
             await self.api.answer_callback(cb_id)
             self.states[user_id] = {"step": "adm_intro_set"}
+            dur = self.db.get_start_intro_duration()
             await self._send_or_edit(
                 chat_id,
                 msg_id,
-                premium_card(emojis, "crown", "Set /start Intro Effect", ["Send a <b>Sticker</b> or a <b>Custom Animated Emoji</b> to play for 2s on a user's first /start."]),
+                premium_card(
+                    emojis,
+                    "crown",
+                    "Set /start Intro Emoji or Sticker",
+                    [
+                        f"Current Duration: <b>{dur:g} seconds</b> (auto-deletes before Main Menu appears).",
+                        "",
+                        "Send any ONE of these:",
+                        "• Any <b>Telegram Sticker</b> (animated / video / static)",
+                        "• Any <b>Telegram Premium 3D Custom Emoji</b>",
+                        "• A <b>Custom Emoji ID</b> (e.g. <code>5357315181649076022</code>)",
+                        "• Or a normal <b>Unicode Emoji</b> (e.g. ✨, 🔥, 👑)",
+                    ],
+                ),
                 markup([[btn("Cancel", callback_data="adm:intro_menu", style="danger")]]),
             )
+            return True
+
+        if action == "intro_duration" and self._can(user_id, "emojis"):
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": "adm_intro_duration"}
+            dur = self.db.get_start_intro_duration()
+            await self._send_or_edit(
+                chat_id,
+                msg_id,
+                premium_card(
+                    emojis,
+                    "clock",
+                    "Set /start Intro Duration (Seconds)",
+                    [
+                        f"Current Duration: <b>{dur:g} seconds</b>",
+                        "Send the number of seconds (<code>0.5</code> to <code>30</code>) to keep the emoji/sticker on screen while user PFP downloads in background:",
+                        "• Examples: <code>3</code>, <code>5</code>, <code>7</code>, <code>2.5</code>",
+                    ],
+                ),
+                markup([[btn("Cancel", callback_data="adm:intro_menu", style="danger")]]),
+            )
+            return True
+
+        if action == "intro_reset" and self._can(user_id, "emojis"):
+            self.db.set_setting("start_intro_sticker_id", "")
+            self.db.set_setting("start_intro_emoji", '<tg-emoji emoji-id="5357315181649076022">✨</tg-emoji>')
+            self.db.set_start_intro_duration(5.0)
+            await self.api.answer_callback(cb_id, "Reset intro to default 3D ✨ (5s).")
+            await self._show_intro_menu(chat_id, msg_id)
+            return True
+
+        if action == "intro_preview" and self._can(user_id, "emojis"):
+            cfg = self.db.get_start_intro_config()
+            await self.api.answer_callback(cb_id, f"Playing {cfg['duration']:g}s intro preview...")
+            st_id = cfg["sticker_id"]
+            em_txt = cfg["emoji"] or tg_emoji(emojis, "welcome")
+            try:
+                sent_p = await self.api.send_sticker(chat_id, st_id) if st_id else await self.api.send_message(chat_id, em_txt)
+                if sent_p and sent_p.get("message_id"):
+                    await asyncio.sleep(cfg["duration"])
+                    await self.api.delete_message(chat_id, int(sent_p["message_id"]))
+            except Exception:
+                pass
             return True
 
         # ---- Logs, Logo & Backup / Memory Revive ----
@@ -1880,22 +2036,45 @@ class AdminHandlersMixin:
             await self._show_app_margins(chat_id, None)
             return True
 
-        if step in ("adm_pin_prompt", "adm_hide_prompt"):
-            if not text.isdigit():
+        if step == "adm_hide_search" and text:
+            self.states.pop(user_id, None)
+            if not hasattr(self, "_last_hide_search_by_admin"):
+                self._last_hide_search_by_admin = {}
+            self._last_hide_search_by_admin[user_id] = text.strip()
+            await self._show_hide_search_results(chat_id, None, text.strip())
+            return True
+
+        if step == "adm_pin_prompt":
+            clean_txt = text.strip().lstrip("#")
+            if not clean_txt.isdigit():
                 await self.api.send_message(chat_id, quote("Send a valid numeric Service ID (e.g. <code>1042</code>)."))
                 return True
-            sid = int(text)
+            sid = int(clean_txt)
             svc = self.db.get_service(sid)
             if not svc:
                 await self.api.send_message(chat_id, quote(f"Service <code>#{sid}</code> not found in synced catalog."))
                 return True
             self.states.pop(user_id, None)
-            if step == "adm_pin_prompt":
-                added = self.db.toggle_pinned_service(sid)
-                await self.send_log("#BEST_SELLER_UPDATED", "star", self.db.get_user(user_id), [("Service", f"#{sid} {svc['name'][:40]}"), ("Action", "Pinned" if added else "Unpinned")])
-            else:
-                hidden = self.db.toggle_hidden_service(sid)
-                await self.send_log("#SERVICE_VISIBILITY", "alert", self.db.get_user(user_id), [("Service", f"#{sid} {svc['name'][:40]}"), ("Action", "Hidden" if hidden else "Unhidden")])
+            added = self.db.toggle_pinned_service(sid)
+            await self.send_log("#BEST_SELLER_UPDATED", "star", self.db.get_user(user_id), [("Service", f"#{sid} {svc['name'][:40]}"), ("Action", "Pinned" if added else "Unpinned")])
+            await self._show_pin_hide_menu(chat_id, None)
+            return True
+
+        if step == "adm_hide_prompt":
+            raw_tokens = [tok.strip().lstrip("#") for tok in re.split(r"[\s,]+", text.strip()) if tok.strip()]
+            sids = [int(t) for t in raw_tokens if t.isdigit()]
+            if not sids:
+                await self.api.send_message(chat_id, quote("Send valid numeric Service ID(s), e.g. <code>12624</code> or <code>12624 12928</code>."))
+                return True
+            self.states.pop(user_id, None)
+            summary_lines: list[str] = []
+            for sid in dict.fromkeys(sids):
+                svc = self.db.get_service(sid)
+                is_hid = self.db.toggle_hidden_service(sid)
+                sname = svc["name"][:44] if svc else "(Not yet synced — will stay hidden after sync)"
+                summary_lines.append(f"• {'🚫 Hidden' if is_hid else '✅ Unhidden'}: <b>#{sid}</b> — {esc_html(sname)}")
+                await self.send_log("#SERVICE_VISIBILITY", "alert", self.db.get_user(user_id), [("Service", f"#{sid} {sname[:40]}"), ("Action", "Hidden" if is_hid else "Unhidden")])
+            await self.api.send_message(chat_id, premium_card(emojis, "check", f"Updated {len(summary_lines)} Service(s)", summary_lines))
             await self._show_pin_hide_menu(chat_id, None)
             return True
 
@@ -2302,22 +2481,52 @@ class AdminHandlersMixin:
             return True
 
         if step == "adm_intro_set":
+            sticker = message.get("sticker") or {}
+            if isinstance(sticker, dict) and sticker.get("file_id"):
+                self.states.pop(user_id, None)
+                if sticker.get("type") == "custom_emoji" or sticker.get("custom_emoji_id"):
+                    cid = str(sticker.get("custom_emoji_id") or "").strip()
+                    fb = esc_html(str(sticker.get("emoji") or "✨").strip() or "✨")
+                    if cid:
+                        self.db.set_setting("start_intro_emoji", f'<tg-emoji emoji-id="{cid}">{fb}</tg-emoji>')
+                        self.db.set_setting("start_intro_sticker_id", "")
+                    else:
+                        self.db.set_setting("start_intro_sticker_id", str(sticker["file_id"]))
+                        self.db.set_setting("start_intro_emoji", "")
+                else:
+                    self.db.set_setting("start_intro_sticker_id", str(sticker["file_id"]))
+                    self.db.set_setting("start_intro_emoji", "")
+                await self._show_intro_menu(chat_id, None)
+                return True
+
+            parsed_intro = _parse_emoji_input(message, "✨")
+            if not parsed_intro:
+                await self.api.send_message(
+                    chat_id,
+                    quote("Send a valid <b>Sticker</b>, <b>Premium 3D Custom Emoji</b>, <b>Emoji ID</b>, or <b>Normal Emoji</b>."),
+                )
+                return True
             self.states.pop(user_id, None)
-            if message.get("sticker"):
-                self.db.set_setting("start_intro_sticker_id", message["sticker"]["file_id"])
-                self.db.set_setting("start_intro_emoji", "")
+            new_cid, new_fb = parsed_intro
+            if new_cid:
+                self.db.set_setting("start_intro_emoji", f'<tg-emoji emoji-id="{new_cid}">{esc_html(new_fb)}</tg-emoji>')
             else:
-                cid = ""
-                for ent in message.get("entities", []):
-                    if ent.get("type") == "custom_emoji" and ent.get("custom_emoji_id"):
-                        cid = str(ent["custom_emoji_id"])
-                        break
-                if cid:
-                    self.db.set_setting("start_intro_emoji", f'<tg-emoji emoji-id="{cid}">✨</tg-emoji>')
-                    self.db.set_setting("start_intro_sticker_id", "")
-                elif text:
-                    self.db.set_setting("start_intro_emoji", esc_html(text[:8]))
-                    self.db.set_setting("start_intro_sticker_id", "")
+                self.db.set_setting("start_intro_emoji", esc_html(new_fb))
+            self.db.set_setting("start_intro_sticker_id", "")
+            await self._show_intro_menu(chat_id, None)
+            return True
+
+        if step == "adm_intro_duration":
+            clean_num = text.strip().lower().replace("sec", "").replace("s", "").strip()
+            try:
+                sec = float(clean_num)
+                assert 0.5 <= sec <= 30.0
+            except Exception:
+                await self.api.send_message(chat_id, quote("Enter a valid duration between <b>0.5</b> and <b>30</b> seconds (e.g. <code>5</code> or <code>3.5</code>)."))
+                return True
+            self.states.pop(user_id, None)
+            saved_sec = self.db.set_start_intro_duration(sec)
+            await self.send_log("#INTRO_DURATION_UPDATED", "clock", self.db.get_user(user_id), [("Duration", f"{saved_sec:g}s")])
             await self._show_intro_menu(chat_id, None)
             return True
 
@@ -2892,25 +3101,178 @@ class AdminHandlersMixin:
     async def _show_pin_hide_menu(self, chat_id: int, msg_id: int | None) -> None:
         emojis = self.db.get_emojis()
         pinned = self.db.get_pinned_services()
-        hidden = self.db.get_hidden_services()
-        pin_txt = ", ".join(f"#{i}" for i in pinned) if pinned else "None (auto-picks top services)"
-        hid_txt = ", ".join(f"#{i}" for i in hidden) if hidden else "None"
+        hidden = sorted(self.db.get_hidden_services())
+        pin_txt = ", ".join(f"#{i}" for i in pinned[:12]) if pinned else "None (auto-picks top services)"
+        if len(pinned) > 12:
+            pin_txt += f" (+{len(pinned) - 12} more)"
+        hid_txt = ", ".join(f"#{i}" for i in hidden[:15]) if hidden else "None"
+        if len(hidden) > 15:
+            hid_txt += f" (+{len(hidden) - 15} more)"
         text = premium_card(
             emojis,
-            "star",
-            "Best Sellers & Hidden Services",
+            "alert",
+            "Hide / Unhide Services & Best Sellers",
             [
-                f"Pinned Best Sellers ({len(pinned)}): <code>{pin_txt}</code>",
                 f"Hidden Services ({len(hidden)}): <code>{hid_txt}</code>",
+                f"Pinned Best Sellers ({len(pinned)}): <code>{pin_txt}</code>",
+                "",
+                "<b>4 Easy Ways to Hide Any Service:</b>",
+                "• <b>Browse by App</b> — 1-tap Hide/Unhide from any list",
+                "• <b>Search Service</b> — search by name or ID & tap to hide",
+                "• <b>Type Service ID(s)</b> — hide 1 or multiple IDs at once",
+                "• <b>Direct on Service Page</b> — open any service as user & tap Hide!",
             ],
-            footer="Pinned services show at the top of Best Sellers. Hidden services are invisible to customers.",
+            footer="Hidden services immediately disappear from Catalog, Search, Best Sellers, Favorites & Orders.",
         )
         kb = markup([
-            [btn("Pin / Unpin Service ID", callback_data="adm:pin_prompt", style="success", emojis=emojis, icon_key="fire")],
-            [btn("Hide / Unhide Service ID", callback_data="adm:hide_prompt", style="danger", emojis=emojis, icon_key="alert")],
-            [btn("Back", callback_data="adm:cat:orders", style="primary")],
+            [btn("Browse Apps to Hide / Unhide", callback_data="adm:hide_apps", style="danger", emojis=emojis, icon_key="cart")],
+            [
+                btn("Search to Hide / Unhide", callback_data="adm:hide_search", style="primary", emojis=emojis, icon_key="fire"),
+                btn("Hide by ID(s)", callback_data="adm:hide_prompt", style="danger", emojis=emojis, icon_key="alert"),
+            ],
+            [btn(f"View Hidden Services List ({len(hidden)})", callback_data="adm:hide_list:0", style="primary", emojis=emojis, icon_key="cross")],
+            [btn("Pin / Unpin Best Seller ID", callback_data="adm:pin_prompt", style="success", emojis=emojis, icon_key="star")],
+            [btn("Back to Orders & Catalog", callback_data="adm:cat:orders", style="primary"), btn("Admin Room", callback_data="adm:home", style="danger")],
         ])
         await self._send_or_edit(chat_id, msg_id, text, kb)
+
+    async def _show_hide_apps_menu(self, chat_id: int, msg_id: int | None) -> None:
+        emojis = self.db.get_emojis()
+        app_counts = self.db.get_all_app_counts()
+        ordered = [(ak, app_counts[ak]) for ak in ordered_app_keys() if ak in app_counts]
+        rows: list[list[dict[str, Any]]] = []
+        for idx in range(0, len(ordered), 2):
+            row = []
+            for ak, (tot, hid) in ordered[idx : idx + 2]:
+                lbl, icon = get_app_meta(ak)
+                tag = f"{tot} · 🚫{hid}" if hid > 0 else f"{tot}"
+                row.append(btn(f"{lbl} ({tag})", callback_data=f"adm:hide_app:{ak}", style="danger" if hid > 0 else "primary", emojis=emojis, icon_key=icon))
+            rows.append(row)
+        rows.append([btn("Back to Hide Manager", callback_data="adm:pin_hide", style="danger")])
+        text = premium_card(
+            emojis,
+            "alert",
+            "Browse App -> Hide / Unhide Services",
+            [
+                "Select any social app to browse its services and 1-tap Hide or Unhide them from users.",
+                "Red apps already have one or more hidden services (🚫 count shown).",
+            ],
+        )
+        await self._send_or_edit(chat_id, msg_id, text, markup(rows))
+
+    async def _show_hide_sub_menu(self, chat_id: int, msg_id: int | None, app_key: str) -> None:
+        emojis = self.db.get_emojis()
+        app_label, app_icon = get_app_meta(app_key)
+        sub_counts = self.db.get_all_subservice_counts(app_key)
+        ordered = [(sk, sub_counts[sk]) for sk in ordered_sub_keys(app_key) if sk in sub_counts]
+        rows: list[list[dict[str, Any]]] = []
+        for idx in range(0, len(ordered), 2):
+            row = []
+            for sk, (tot, hid) in ordered[idx : idx + 2]:
+                lbl = get_subservice_label(app_key, sk)
+                tag = f"{tot} · 🚫{hid}" if hid > 0 else f"{tot}"
+                row.append(btn(f"{lbl} ({tag})", callback_data=f"adm:hide_sub:{app_key}:{sk}:0", style="danger" if hid > 0 else "primary", emojis=emojis, icon_key=app_icon))
+            rows.append(row)
+        rows.append([btn("All Apps", callback_data="adm:hide_apps", style="primary"), btn("Hide Manager", callback_data="adm:pin_hide", style="danger")])
+        text = premium_card(
+            emojis,
+            app_icon,
+            f"Hide Services -> {app_label}",
+            [f"Choose a <b>{esc_html(app_label)}</b> category to toggle visibility for individual services:"],
+        )
+        await self._send_or_edit(chat_id, msg_id, text, markup(rows))
+
+    async def _show_hide_services_page(self, chat_id: int, msg_id: int | None, app_key: str, sub_key: str, page: int = 0) -> None:
+        emojis = self.db.get_emojis()
+        app_label, app_icon = get_app_meta(app_key)
+        sub_label = get_subservice_label(app_key, sub_key)
+        items = self.db.list_all_services_by_app_sub(app_key, sub_key)
+        hidden = self.db.get_hidden_services()
+        per_page = 8
+        total_pages = max(1, (len(items) + per_page - 1) // per_page)
+        page = max(0, min(page, total_pages - 1))
+        chunk = items[page * per_page : (page + 1) * per_page]
+
+        lines: list[str] = ["Tap any service button below to <b>instant-toggle</b> 🚫 Hidden / ✅ Visible:"]
+        rows: list[list[dict[str, Any]]] = []
+        for svc in chunk:
+            sid = int(svc["service_id"])
+            is_h = sid in hidden
+            badge = "🚫 HIDDEN" if is_h else "✅ LIVE"
+            lines.append(f"• {badge} <b>#{sid}</b> — {esc_html(svc['name'][:52])}")
+            rows.append([
+                btn(
+                    f"{'🚫 HIDDEN' if is_h else '✅ LIVE'} #{sid} — {svc['name'][:26]}",
+                    callback_data=f"adm:hide_tog:{sid}:{app_key}:{sub_key}:{page}",
+                    style="danger" if is_h else "success",
+                )
+            ])
+        nav = []
+        if page > 0:
+            nav.append(btn("Prev", callback_data=f"adm:hide_sub:{app_key}:{sub_key}:{page - 1}", style="primary"))
+        if page + 1 < total_pages:
+            nav.append(btn("Next", callback_data=f"adm:hide_sub:{app_key}:{sub_key}:{page + 1}", style="primary"))
+        if nav:
+            rows.append(nav)
+        rows.append([btn(f"{app_label} Categories", callback_data=f"adm:hide_app:{app_key}", style="primary"), btn("Hide Manager", callback_data="adm:pin_hide", style="danger")])
+        text = premium_card(emojis, app_icon, f"Visibility: {app_label} -> {sub_label} ({page + 1}/{total_pages})", lines)
+        await self._send_or_edit(chat_id, msg_id, text, markup(rows))
+
+    async def _show_hidden_list_page(self, chat_id: int, msg_id: int | None, page: int = 0) -> None:
+        emojis = self.db.get_emojis()
+        hidden_ids = sorted(self.db.get_hidden_services())
+        per_page = 8
+        total_pages = max(1, (len(hidden_ids) + per_page - 1) // per_page)
+        page = max(0, min(page, total_pages - 1))
+        chunk = hidden_ids[page * per_page : (page + 1) * per_page]
+
+        lines: list[str] = []
+        rows: list[list[dict[str, Any]]] = []
+        if not chunk:
+            lines.append("No services are currently hidden. All synced services are visible to users.")
+        else:
+            lines.append("Tap any hidden service below to <b>Unhide</b> it immediately:")
+            for sid in chunk:
+                svc = self.db.get_service(sid)
+                sname = svc["name"][:48] if svc else "Not in current catalog sync"
+                lines.append(f"• 🚫 <b>#{sid}</b> — {esc_html(sname)}")
+                rows.append([btn(f"✅ Unhide #{sid} — {sname[:26]}", callback_data=f"adm:hide_unhide:{sid}:{page}", style="success")])
+        nav = []
+        if page > 0:
+            nav.append(btn("Prev", callback_data=f"adm:hide_list:{page - 1}", style="primary"))
+        if page + 1 < total_pages:
+            nav.append(btn("Next", callback_data=f"adm:hide_list:{page + 1}", style="primary"))
+        if nav:
+            rows.append(nav)
+        rows.append([btn("Hide More Services", callback_data="adm:hide_apps", style="danger"), btn("Back", callback_data="adm:pin_hide", style="primary")])
+        text = premium_card(emojis, "alert", f"All Hidden Services ({len(hidden_ids)}) — Page {page + 1}/{total_pages}", lines)
+        await self._send_or_edit(chat_id, msg_id, text, markup(rows))
+
+    async def _show_hide_search_results(self, chat_id: int, msg_id: int | None, query: str) -> None:
+        emojis = self.db.get_emojis()
+        results = self.db.search_all_services(query, 10)
+        hidden = self.db.get_hidden_services()
+        lines: list[str] = []
+        rows: list[list[dict[str, Any]]] = []
+        if not results:
+            lines.append(f"No services matched <code>{esc_html(query)}</code>.")
+            lines.append("Tip: You can still hide any Service ID directly using <b>Hide by ID(s)</b>.")
+        else:
+            lines.append(f"Found <b>{len(results)}</b> matching service(s). Tap to 1-tap Hide / Unhide:")
+            for svc in results:
+                sid = int(svc["service_id"])
+                is_h = sid in hidden
+                lines.append(f"• {'🚫 HIDDEN' if is_h else '✅ LIVE'} <b>#{sid}</b> — {esc_html(svc['name'][:50])}")
+                rows.append([
+                    btn(
+                        f"{'🚫 HIDDEN' if is_h else '✅ LIVE'} #{sid} — {svc['name'][:26]}",
+                        callback_data=f"adm:hide_search_tog:{sid}",
+                        style="danger" if is_h else "success",
+                    )
+                ])
+        rows.append([btn("Search Again", callback_data="adm:hide_search", style="primary"), btn("Hide Manager", callback_data="adm:pin_hide", style="danger")])
+        text = premium_card(emojis, "fire", f"Hide Search: {query[:28]}", lines)
+        await self._send_or_edit(chat_id, msg_id, text, markup(rows))
 
     async def _show_diamond_store_admin(self, chat_id: int, msg_id: int | None) -> None:
         emojis = self.db.get_emojis()
@@ -3092,14 +3454,34 @@ class AdminHandlersMixin:
 
     async def _show_intro_menu(self, chat_id: int, msg_id: int | None) -> None:
         emojis = self.db.get_emojis()
-        on = self.db.get_int("start_intro_enabled", 1) == 1
-        st_id = self.db.get_setting("start_intro_sticker_id", "")
-        em = self.db.get_setting("start_intro_emoji", "")
-        cur_txt = "Custom Sticker" if st_id else (em or "Not Set")
-        text = premium_card(emojis, "crown", "First-Time /start Intro Effect", [f"Status: <b>{'ENABLED' if on else 'DISABLED'}</b>", f"Active Media: {cur_txt}"])
+        cfg = self.db.get_start_intro_config()
+        on = cfg["enabled"]
+        st_id = cfg["sticker_id"]
+        em = cfg["emoji"]
+        dur = cfg["duration"]
+        cur_txt = "Custom Sticker" if st_id else (em or tg_emoji(emojis, "welcome"))
+        text = premium_card(
+            emojis,
+            "crown",
+            "/start Intro Emoji / Sticker Splash",
+            [
+                f"Status: <b>{'ENABLED' if on else 'DISABLED'}</b>",
+                f"Active Media: {cur_txt}",
+                f"Stay Duration: <b>{dur:g} seconds</b> (then auto-deletes)",
+                "Background Loading: <b>User PFP + F-Sub preload while playing</b>",
+            ],
+            footer="On every /start, the intro plays while user PFP downloads in background, then auto-deletes and opens Main Menu.",
+        )
         kb = markup([
             [btn("Disable Intro" if on else "Enable Intro", callback_data="adm:intro_toggle", style="danger" if on else "success")],
-            [btn("Set Custom Emoji / Sticker", callback_data="adm:intro_set", style="primary", emojis=emojis, icon_key="star")],
+            [
+                btn("Set Emoji / Sticker", callback_data="adm:intro_set", style="primary", emojis=emojis, icon_key="star"),
+                btn(f"Set Duration ({dur:g}s)", callback_data="adm:intro_duration", style="success", emojis=emojis, icon_key="clock"),
+            ],
+            [
+                btn("Preview Intro Now", callback_data="adm:intro_preview", style="primary", emojis=emojis, icon_key="bolt"),
+                btn("Reset Default", callback_data="adm:intro_reset", style="danger", emojis=emojis, icon_key="cross"),
+            ],
             [btn("Back", callback_data="adm:cat:ui", style="danger")],
         ])
         await self._send_or_edit(chat_id, msg_id, text, kb)
