@@ -1,25 +1,35 @@
-"""App-First 2-Level Service Classifier: Social App -> Sub-Service Type -> Synced SMMVault Packages."""
+"""App-First 2-Level Service Classifier: Strict Word-Boundary Platform Matcher -> Sub-Service -> Packages."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
-# Ordered Social Apps with display label, emoji key, and keyword matchers
-APP_CATALOG: list[tuple[str, str, str, tuple[str, ...]]] = [
-    ("telegram",  "Telegram",   "bolt",    ("telegram", "tg ", "[tg]", "tg-", "tele ")),
-    ("instagram", "Instagram",  "fire",    ("instagram", "insta", "ig ", "[ig]", "ig-", "igtv", "reel")),
-    ("youtube",   "YouTube",    "star",    ("youtube", "yt ", "[yt]", "yt-", "shorts", "you tube")),
-    ("facebook",  "Facebook",   "cart",    ("facebook", "fb ", "[fb]", "fb-")),
-    ("tiktok",    "TikTok",     "fire",    ("tiktok", "tik tok")),
-    ("whatsapp",  "WhatsApp",   "support", ("whatsapp", "wa ", "[wa]")),
-    ("twitter",   "Twitter / X","bolt",    ("twitter", "tweet", "x.com", "(x)", "[x]", " x ")),
-    ("snapchat",  "Snapchat",   "star",    ("snapchat", "snap")),
-    ("threads",   "Threads",    "bolt",    ("threads",)),
-    ("spotify",   "Spotify",    "star",    ("spotify",)),
-    ("discord",   "Discord",    "support", ("discord",)),
-    ("linkedin",  "LinkedIn",   "cart",    ("linkedin",)),
-    ("other",     "More Apps",  "crown",   ()),
+# Ordered Social Apps with display label, emoji key, and strict word-boundary regexes
+# Note: Never match substring "insta" inside "instant", and never let "reel" steal Facebook/TikTok services!
+APP_CATALOG: list[tuple[str, str, str, str]] = [
+    ("telegram",  "Telegram",   "bolt",    r"\btelegram\b|\btg\b"),
+    ("instagram", "Instagram",  "fire",    r"\binstagram\b|\binsta\b|\big\b|\bigtv\b"),
+    ("youtube",   "YouTube",    "star",    r"\byoutube\b|\byt\b|\byou\s*tube\b"),
+    ("facebook",  "Facebook",   "cart",    r"\bfacebook\b|\bfb\b"),
+    ("tiktok",    "TikTok",     "fire",    r"\btiktok\b|\btik\s*tok\b"),
+    ("whatsapp",  "WhatsApp",   "support", r"\bwhatsapp\b|\bwhats\s*app\b|\bwa\b"),
+    ("twitter",   "Twitter / X","bolt",    r"\btwitter\b|\btweet\b|\bx\.com\b|\(x\)|\[x\]|\bx\s+(?:followers|likes|views|retweets|comments|reposts)\b"),
+    ("snapchat",  "Snapchat",   "star",    r"\bsnapchat\b|\bsnap\b"),
+    ("threads",   "Threads",    "bolt",    r"\bthreads\b"),
+    ("spotify",   "Spotify",    "star",    r"\bspotify\b"),
+    ("discord",   "Discord",    "support", r"\bdiscord\b"),
+    ("linkedin",  "LinkedIn",   "cart",    r"\blinkedin\b"),
+    ("other",     "More Apps",  "crown",   r""),
 ]
+
+_COMPILED_APPS: list[tuple[str, re.Pattern[str]]] = [
+    (key, re.compile(pattern, re.IGNORECASE))
+    for key, _lbl, _icon, pattern in APP_CATALOG
+    if key != "other" and pattern
+]
+_RE_REEL_FALLBACK = re.compile(r"\breels?\b", re.IGNORECASE)
+_RE_SHORTS_FALLBACK = re.compile(r"\bshorts\b", re.IGNORECASE)
 
 # Sub-service types per App (ordered cleanly so buttons appear in logical order)
 SUBSERVICE_RULES: dict[str, list[tuple[str, str, tuple[str, ...]]]] = {
@@ -95,16 +105,37 @@ SUBSERVICE_RULES: dict[str, list[tuple[str, str, tuple[str, ...]]]] = {
 }
 
 
+def _detect_app_strict(text: str) -> str | None:
+    if not text:
+        return None
+    best_key: str | None = None
+    best_pos: int = 10**9
+    for key, pat in _COMPILED_APPS:
+        m = pat.search(text)
+        if m and m.start() < best_pos:
+            best_pos = m.start()
+            best_key = key
+    return best_key
+
+
 def classify_service(category: str, name: str) -> tuple[str, str]:
-    """Return (app_key, sub_key) for any SMMVault service."""
-    blob = f"{category} {name}".lower()
-    app_key = "other"
-    for key, _label, _icon, keywords in APP_CATALOG:
-        if key == "other":
-            continue
-        if any(kw in blob for kw in keywords):
-            app_key = key
-            break
+    """Return (app_key, sub_key) for any SMMVault service without cross-app leaks."""
+    cat_str = (category or "").strip()
+    name_str = (name or "").strip()
+    # Pass 1: Platform in category wins (e.g. 'TikTok Followers | Instant' -> tiktok, 'Facebook Reels' -> facebook)
+    app_key = _detect_app_strict(cat_str)
+    # Pass 2: Fallback to service name if category had no platform keyword
+    if not app_key:
+        app_key = _detect_app_strict(name_str)
+    # Pass 3: Safe format fallbacks only if no explicit platform matched anywhere
+    blob = f"{cat_str} {name_str}".lower()
+    if not app_key:
+        if _RE_REEL_FALLBACK.search(blob):
+            app_key = "instagram"
+        elif _RE_SHORTS_FALLBACK.search(blob):
+            app_key = "youtube"
+        else:
+            app_key = "other"
 
     rules = SUBSERVICE_RULES.get(app_key, [])
     for sub_key, _sub_label, sub_kws in rules:

@@ -1,13 +1,21 @@
-"""SQLite WAL database: Users, Split-Power Admins, F-Sub, Promos, FamGateway Deposits, Services Tree, Orders & Settings."""
+"""SQLite WAL database: Users, Coins + Diamonds, Streaks, Deposit Tiers, Flash Offers, Gift Buy, Transfers, Favorites & Orders."""
 
 from __future__ import annotations
 
 import json
+import random
 import sqlite3
+import string
+from datetime import timedelta
 from typing import Any
 
 import config
 from catalog_tree import classify_service
+
+
+def generate_random_gift_code(prefix: str = "GIFT", length: int = 8) -> str:
+    chars = string.ascii_uppercase + string.digits
+    return f"{prefix}{''.join(random.choices(chars, k=length))}"
 
 
 class Database:
@@ -123,10 +131,27 @@ class Database:
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS diamond_services (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                service_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                quantity INTEGER NOT NULL,
+                diamond_price REAL NOT NULL,
+                active INTEGER DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS user_favorites (
+                user_id INTEGER NOT NULL,
+                service_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, service_id)
+            );
             """
         )
 
-        # Safe column migrations for upgrades from v1 databases
+        # Safe column migrations for upgrades from earlier databases
         migrations = [
             "ALTER TABLE users ADD COLUMN total_paid_inr REAL DEFAULT 0.0",
             "ALTER TABLE users ADD COLUMN orders_count INTEGER DEFAULT 0",
@@ -136,15 +161,24 @@ class Database:
             "ALTER TABLE users ADD COLUMN ref_rewarded INTEGER DEFAULT 0",
             "ALTER TABLE users ADD COLUMN banned INTEGER DEFAULT 0",
             "ALTER TABLE users ADD COLUMN seen_intro INTEGER DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN diamonds REAL DEFAULT 0.0",
+            "ALTER TABLE users ADD COLUMN last_checkin_date TEXT DEFAULT ''",
+            "ALTER TABLE users ADD COLUMN checkin_streak INTEGER DEFAULT 0",
             "ALTER TABLE services_cache ADD COLUMN app_key TEXT NOT NULL DEFAULT 'other'",
             "ALTER TABLE services_cache ADD COLUMN sub_key TEXT NOT NULL DEFAULT 'general'",
             "ALTER TABLE deposits ADD COLUMN chat_id INTEGER DEFAULT 0",
             "ALTER TABLE deposits ADD COLUMN qr_msg_id INTEGER DEFAULT 0",
             "ALTER TABLE deposits ADD COLUMN status_msg_id INTEGER DEFAULT 0",
             "ALTER TABLE deposits ADD COLUMN coins_credited REAL DEFAULT 0.0",
+            "ALTER TABLE deposits ADD COLUMN pay_type TEXT DEFAULT 'wallet'",
+            "ALTER TABLE deposits ADD COLUMN meta_json TEXT DEFAULT ''",
+            "ALTER TABLE deposits ADD COLUMN bonus_coins REAL DEFAULT 0.0",
             "ALTER TABLE orders ADD COLUMN refill_requested_at TEXT DEFAULT ''",
             "ALTER TABLE orders ADD COLUMN refill_eligible INTEGER DEFAULT 0",
             "ALTER TABLE orders ADD COLUMN charged_coins REAL DEFAULT 0.0",
+            "ALTER TABLE orders ADD COLUMN payment_currency TEXT DEFAULT 'coins'",
+            "ALTER TABLE orders ADD COLUMN charged_diamonds REAL DEFAULT 0.0",
+            "ALTER TABLE orders ADD COLUMN log_msg_id INTEGER DEFAULT 0",
         ]
         for sql in migrations:
             try:
@@ -162,11 +196,24 @@ class Database:
             "coin_name": config.DEFAULT_COIN_NAME,
             "fair_revalue_wallets": "1",
             "deposit_packs_json": json.dumps(config.QUICK_DEPOSIT_AMOUNTS),
+            "deposit_bonus_tiers_json": json.dumps([{"min_inr": 500, "bonus_pct": 5.0}, {"min_inr": 1000, "bonus_pct": 10.0}]),
+            "checkin_enabled": "1",
+            "checkin_base_coins": "25.0",
+            "checkin_streak_step": "10.0",
+            "checkin_max_streak": "7",
+            "flash_mode": "off",
+            "flash_percent": "0.0",
+            "flash_heading": "",
+            "transfer_enabled": "1",
+            "transfer_fee_pct": "2.0",
+            "transfer_min_coins": "100.0",
+            "user_gift_buy_enabled": "1",
             "waiting_period": config.DEFAULT_WAITING_PERIOD,
             "welcome_bonus": "0.0",
             "bonus_enabled": "0",
             "referral_enabled": "1",
             "ref_bonus": str(config.DEFAULT_REFERRAL_COINS),
+            "ref_diamonds": "1.0",
             "vip_ref_target": "10",
             "vip_ref_discount_pct": "5.0",
             "vip_deposit_target": "1000.0",
@@ -358,8 +405,18 @@ class Database:
         elif ref_unlocked and dep_unlocked:
             tier = f"VIP Reseller (-{config.fmt_num(active_disc)}% OFF)"
 
+        flash = self.get_flash_offer()
+        flash_disc = float(flash["percent"]) if flash["active"] and flash["mode"] == "order_discount" else 0.0
+        total_disc = round(min(60.0, active_disc + flash_disc), 2)
+        if flash_disc > 0:
+            f_tag = flash["heading"] or "Flash Sale"
+            tier = f"{tier} + {f_tag} (-{config.fmt_num(flash_disc)}%)" if active_disc > 0 else f"{f_tag} (-{config.fmt_num(flash_disc)}% OFF)"
+
         return {
-            "discount_pct": round(min(50.0, active_disc), 2),
+            "discount_pct": total_disc,
+            "base_discount_pct": round(min(50.0, active_disc), 2),
+            "flash_discount_pct": round(flash_disc, 2),
+            "flash_heading": flash["heading"],
             "tier_label": tier,
             "ref_unlocked": ref_unlocked,
             "deposit_unlocked": dep_unlocked,
@@ -412,11 +469,17 @@ class Database:
             }
 
         ratio = clean_rate / old_rate
-        cur.execute(
-            "UPDATE deposits SET coins_credited = ROUND(amount * ?, 2) WHERE status = 'pending'",
-            (clean_rate,),
-        )
-        pending_deps_updated = int(cur.rowcount or 0)
+        pending_rows = cur.execute(
+            "SELECT order_id, amount FROM deposits WHERE status = 'pending' AND COALESCE(pay_type, 'wallet') = 'wallet'"
+        ).fetchall()
+        pending_deps_updated = 0
+        for pr in pending_rows:
+            brk = self.calculate_deposit_coins_breakdown(float(pr["amount"]), rate_override=clean_rate)
+            cur.execute(
+                "UPDATE deposits SET coins_credited = ?, bonus_coins = ? WHERE order_id = ?",
+                (brk["total_coins"], brk["total_bonus_coins"], str(pr["order_id"])),
+            )
+            pending_deps_updated += 1
 
         affected_users: list[tuple[int, float, float]] = []
         old_total = 0.0
@@ -454,11 +517,242 @@ class Database:
     def fmt_coins(self, val: float) -> str:
         return config.fmt_coins(val, self.get_coin_name())
 
+    def fmt_diamonds(self, val: float) -> str:
+        return f"{config.fmt_num(val)} 💎"
+
     def inr_to_coins(self, amount_inr: float) -> float:
         return round(max(0.0, float(amount_inr)) * self.get_coins_per_inr(), 2)
 
     def coins_to_inr(self, coins: float) -> float:
         return round(max(0.0, float(coins)) / self.get_coins_per_inr(), 2)
+
+    # ---------- Deposit Bonus Tiers & Flash Sale Offer ----------
+    def get_deposit_bonus_tiers(self) -> list[dict[str, float]]:
+        try:
+            raw = json.loads(self.get_setting("deposit_bonus_tiers_json", "[]"))
+            if isinstance(raw, list):
+                tiers = [
+                    {"min_inr": round(float(t["min_inr"]), 2), "bonus_pct": round(float(t["bonus_pct"]), 2)}
+                    for t in raw
+                    if isinstance(t, dict) and float(t.get("min_inr", 0)) > 0 and float(t.get("bonus_pct", 0)) > 0
+                ]
+                return sorted(tiers, key=lambda x: x["min_inr"])
+        except Exception:
+            pass
+        return []
+
+    def upsert_deposit_bonus_tier(self, min_inr: float, bonus_pct: float) -> list[dict[str, float]]:
+        m_val = round(max(1.0, float(min_inr)), 2)
+        p_val = round(max(0.1, min(200.0, float(bonus_pct))), 2)
+        tiers = [t for t in self.get_deposit_bonus_tiers() if abs(t["min_inr"] - m_val) > 1e-6]
+        tiers.append({"min_inr": m_val, "bonus_pct": p_val})
+        tiers.sort(key=lambda x: x["min_inr"])
+        self.set_setting("deposit_bonus_tiers_json", json.dumps(tiers))
+        return tiers
+
+    def remove_deposit_bonus_tier(self, min_inr: float) -> list[dict[str, float]]:
+        tiers = [t for t in self.get_deposit_bonus_tiers() if abs(t["min_inr"] - float(min_inr)) > 1e-6]
+        self.set_setting("deposit_bonus_tiers_json", json.dumps(tiers))
+        return tiers
+
+    def clear_deposit_bonus_tiers(self) -> None:
+        self.set_setting("deposit_bonus_tiers_json", "[]")
+
+    def get_flash_offer(self) -> dict[str, Any]:
+        mode = (self.get_setting("flash_mode", "off") or "off").strip().lower()
+        pct = round(max(0.0, min(100.0, self.get_float("flash_percent", 0.0))), 2)
+        heading = (self.get_setting("flash_heading", "") or "").strip()
+        active = mode in ("deposit_bonus", "order_discount") and pct > 0
+        return {"mode": mode if active else "off", "percent": pct if active else 0.0, "heading": heading, "active": active}
+
+    def set_flash_offer(self, mode: str, percent: float, heading: str = "") -> dict[str, Any]:
+        clean_mode = mode if mode in ("deposit_bonus", "order_discount") and float(percent) > 0 else "off"
+        clean_pct = round(max(0.0, min(100.0, float(percent))), 2) if clean_mode != "off" else 0.0
+        clean_head = (heading or "").strip()[:80] if clean_mode != "off" else ""
+        self.set_setting("flash_mode", clean_mode)
+        self.set_setting("flash_percent", clean_pct)
+        self.set_setting("flash_heading", clean_head)
+        return self.get_flash_offer()
+
+    def calculate_deposit_coins_breakdown(self, amount_inr: float, rate_override: float | None = None) -> dict[str, Any]:
+        amt = max(0.0, float(amount_inr))
+        rate = max(0.01, float(rate_override)) if rate_override is not None else self.get_coins_per_inr()
+        base_coins = round(amt * rate, 2)
+        tier_pct = 0.0
+        for t in self.get_deposit_bonus_tiers():
+            if amt + 1e-9 >= t["min_inr"]:
+                tier_pct = t["bonus_pct"]
+        tier_bonus = round(base_coins * (tier_pct / 100.0), 2)
+        flash = self.get_flash_offer()
+        flash_pct = float(flash["percent"]) if flash["active"] and flash["mode"] == "deposit_bonus" else 0.0
+        flash_bonus = round(base_coins * (flash_pct / 100.0), 2)
+        total_bonus = round(tier_bonus + flash_bonus, 2)
+        return {
+            "base_coins": base_coins,
+            "tier_pct": tier_pct,
+            "tier_bonus_coins": tier_bonus,
+            "flash_pct": flash_pct,
+            "flash_bonus_coins": flash_bonus,
+            "flash_heading": flash["heading"] if flash_pct > 0 else "",
+            "total_bonus_coins": total_bonus,
+            "total_coins": round(base_coins + total_bonus, 2),
+        }
+
+    # ---------- Daily Check-In Streak ----------
+    def get_checkin_config(self) -> dict[str, Any]:
+        return {
+            "enabled": self.get_int("checkin_enabled", 1) == 1,
+            "base_coins": round(max(0.0, self.get_float("checkin_base_coins", 25.0)), 2),
+            "streak_step": round(max(0.0, self.get_float("checkin_streak_step", 10.0)), 2),
+            "max_streak": max(1, min(30, self.get_int("checkin_max_streak", 7))),
+        }
+
+    def claim_daily_checkin(self, user_id: int) -> dict[str, Any]:
+        cfg = self.get_checkin_config()
+        if not cfg["enabled"]:
+            return {"ok": False, "disabled": True}
+        u = self.get_user(user_id)
+        today = config.today_ist()
+        yesterday = (config.now_ist() - timedelta(days=1)).strftime("%d-%m-%Y")
+        last_d = str(u.get("last_checkin_date") or "")
+        cur_streak = int(u.get("checkin_streak") or 0)
+        if last_d == today:
+            eff_next = min(cur_streak + 1, cfg["max_streak"])
+            next_reward = round(cfg["base_coins"] + (eff_next - 1) * cfg["streak_step"], 2)
+            return {"ok": False, "already_claimed": True, "streak": cur_streak, "max_streak": cfg["max_streak"], "next_reward": next_reward}
+        new_streak = (cur_streak + 1) if last_d == yesterday else 1
+        eff_day = min(new_streak, cfg["max_streak"])
+        reward = round(cfg["base_coins"] + (eff_day - 1) * cfg["streak_step"], 2)
+        next_eff = min(new_streak + 1, cfg["max_streak"])
+        next_reward = round(cfg["base_coins"] + (next_eff - 1) * cfg["streak_step"], 2)
+        self.conn.execute(
+            "UPDATE users SET balance = ROUND(balance + ?, 4), last_checkin_date = ?, checkin_streak = ? WHERE user_id = ?",
+            (reward, today, new_streak, user_id),
+        )
+        self.conn.commit()
+        new_bal = float(self.get_user(user_id)["balance"])
+        return {
+            "ok": True,
+            "reward": reward,
+            "streak": new_streak,
+            "max_streak": cfg["max_streak"],
+            "next_reward": next_reward,
+            "new_balance": new_bal,
+        }
+
+    # ---------- User-to-User Coin Transfer ----------
+    def get_transfer_config(self) -> dict[str, Any]:
+        return {
+            "enabled": self.get_int("transfer_enabled", 1) == 1,
+            "fee_pct": round(max(0.0, min(50.0, self.get_float("transfer_fee_pct", 2.0))), 2),
+            "min_coins": round(max(1.0, self.get_float("transfer_min_coins", 100.0)), 2),
+        }
+
+    def transfer_coins(self, sender_id: int, receiver_id: int, amount_coins: float) -> dict[str, Any]:
+        cfg = self.get_transfer_config()
+        if not cfg["enabled"]:
+            return {"ok": False, "error": "Coin transfers are currently disabled by Admin."}
+        if sender_id == receiver_id:
+            return {"ok": False, "error": "You cannot transfer coins to yourself."}
+        amt = round(float(amount_coins), 2)
+        if amt < cfg["min_coins"]:
+            return {"ok": False, "error": f"Minimum transfer amount is {self.fmt_coins(cfg['min_coins'])}."}
+        recv = self.conn.execute("SELECT user_id, username, full_name, balance FROM users WHERE user_id = ?", (receiver_id,)).fetchone()
+        if not recv:
+            return {"ok": False, "error": "Receiver has not started this bot yet."}
+        fee = round(amt * (cfg["fee_pct"] / 100.0), 2)
+        total_deduct = round(amt + fee, 2)
+        cur = self.conn.cursor()
+        sender = cur.execute("SELECT balance FROM users WHERE user_id = ?", (sender_id,)).fetchone()
+        if not sender or round(float(sender["balance"]), 2) + 1e-6 < total_deduct:
+            return {"ok": False, "error": f"Insufficient balance. Need {self.fmt_coins(total_deduct)} (includes {cfg['fee_pct']:g}% fee)."}
+        cur.execute("UPDATE users SET balance = MAX(0.0, ROUND(balance - ?, 4)) WHERE user_id = ?", (total_deduct, sender_id))
+        cur.execute("UPDATE users SET balance = ROUND(balance + ?, 4) WHERE user_id = ?", (amt, receiver_id))
+        self.conn.commit()
+        return {
+            "ok": True,
+            "amount": amt,
+            "fee": fee,
+            "fee_pct": cfg["fee_pct"],
+            "total_deducted": total_deduct,
+            "sender_balance": float(self.get_user(sender_id)["balance"]),
+            "receiver_balance": float(self.get_user(receiver_id)["balance"]),
+            "receiver": self.get_user(receiver_id),
+        }
+
+    # ---------- Diamonds & Exclusive Diamond Store ----------
+    def adjust_diamonds(self, user_id: int, delta: float) -> float:
+        self.conn.execute(
+            "UPDATE users SET diamonds = MAX(0.0, ROUND(COALESCE(diamonds, 0) + ?, 2)) WHERE user_id = ?",
+            (delta, user_id),
+        )
+        self.conn.commit()
+        return float(self.get_user(user_id).get("diamonds", 0.0))
+
+    def list_diamond_services(self, active_only: bool = True) -> list[dict[str, Any]]:
+        if active_only:
+            rows = self.conn.execute("SELECT * FROM diamond_services WHERE active = 1 ORDER BY diamond_price ASC, id ASC").fetchall()
+        else:
+            rows = self.conn.execute("SELECT * FROM diamond_services ORDER BY id DESC").fetchall()
+        return [dict(r) for r in rows]
+
+    def get_diamond_service(self, ds_id: int) -> dict[str, Any] | None:
+        row = self.conn.execute("SELECT * FROM diamond_services WHERE id = ?", (ds_id,)).fetchone()
+        return dict(row) if row else None
+
+    def add_diamond_service(self, service_id: int, title: str, quantity: int, diamond_price: float) -> int:
+        cur = self.conn.cursor()
+        cur.execute(
+            "INSERT INTO diamond_services (service_id, title, quantity, diamond_price, active, created_at) VALUES (?, ?, ?, ?, 1, ?)",
+            (int(service_id), title.strip()[:120], max(1, int(quantity)), round(max(0.1, float(diamond_price)), 2), config.full_date_ist()),
+        )
+        self.conn.commit()
+        return int(cur.lastrowid or 1)
+
+    def update_diamond_service(self, ds_id: int, quantity: int, diamond_price: float) -> None:
+        self.conn.execute(
+            "UPDATE diamond_services SET quantity = ?, diamond_price = ? WHERE id = ?",
+            (max(1, int(quantity)), round(max(0.1, float(diamond_price)), 2), ds_id),
+        )
+        self.conn.commit()
+
+    def delete_diamond_service(self, ds_id: int) -> None:
+        self.conn.execute("DELETE FROM diamond_services WHERE id = ?", (ds_id,))
+        self.conn.commit()
+
+    # ---------- User Favorites ----------
+    def toggle_favorite(self, user_id: int, service_id: int) -> bool:
+        exists = self.conn.execute(
+            "SELECT 1 FROM user_favorites WHERE user_id = ? AND service_id = ?", (user_id, service_id)
+        ).fetchone()
+        if exists:
+            self.conn.execute("DELETE FROM user_favorites WHERE user_id = ? AND service_id = ?", (user_id, service_id))
+            self.conn.commit()
+            return False
+        self.conn.execute(
+            "INSERT OR IGNORE INTO user_favorites (user_id, service_id, created_at) VALUES (?, ?, ?)",
+            (user_id, service_id, config.full_date_ist()),
+        )
+        self.conn.commit()
+        return True
+
+    def is_favorite(self, user_id: int, service_id: int) -> bool:
+        return self.conn.execute(
+            "SELECT 1 FROM user_favorites WHERE user_id = ? AND service_id = ?", (user_id, service_id)
+        ).fetchone() is not None
+
+    def list_user_favorites(self, user_id: int) -> list[dict[str, Any]]:
+        hidden = self.get_hidden_services()
+        rows = self.conn.execute(
+            """
+            SELECT s.* FROM user_favorites f
+            JOIN services_cache s ON s.service_id = f.service_id
+            WHERE f.user_id = ?
+            ORDER BY f.rowid DESC
+            """,
+            (user_id,),
+        ).fetchall()
+        return [dict(r) for r in rows if int(r["service_id"]) not in hidden]
 
     def get_deposit_packs(self) -> list[int]:
         try:
@@ -631,17 +925,18 @@ class Database:
         return True, bonus
 
     def grant_referral_if_eligible(self, user_id: int) -> dict[str, Any] | None:
+        """Credit free Diamonds (💎) — NOT Coins — to the referrer upon verified join."""
         if self.get_int("referral_enabled", 1) != 1:
             return None
         u = self.get_user(user_id)
         ref_id = u.get("referred_by")
         if not ref_id or int(ref_id) == user_id or int(u.get("ref_rewarded", 0)) == 1:
             return None
-        bonus = round(max(0.0, self.get_float("ref_bonus", config.DEFAULT_REFERRAL_COINS)), 2)
+        diamonds_award = round(max(0.0, self.get_float("ref_diamonds", 1.0)), 2)
         self.conn.execute("UPDATE users SET ref_rewarded = 1 WHERE user_id = ?", (user_id,))
         self.conn.execute(
-            "UPDATE users SET balance = ROUND(balance + ?, 2), referrals = referrals + 1 WHERE user_id = ?",
-            (bonus, int(ref_id)),
+            "UPDATE users SET diamonds = ROUND(COALESCE(diamonds, 0) + ?, 2), referrals = referrals + 1 WHERE user_id = ?",
+            (diamonds_award, int(ref_id)),
         )
         self.conn.commit()
         ref_u = self.get_user(int(ref_id))
@@ -650,8 +945,10 @@ class Database:
         just_unlocked = int(ref_u["referrals"]) == vip_target and vip_disc > 0
         return {
             "referrer_id": int(ref_id),
-            "bonus": bonus,
+            "diamonds": diamonds_award,
+            "bonus": diamonds_award,
             "referrals": int(ref_u["referrals"]),
+            "new_diamonds": float(ref_u.get("diamonds", 0.0)),
             "new_balance": float(ref_u["balance"]),
             "vip_target": vip_target,
             "just_unlocked_vip": just_unlocked,
@@ -699,6 +996,35 @@ class Database:
         self.conn.execute("DELETE FROM promo_codes WHERE code = ?", (code.upper(),))
         self.conn.execute("DELETE FROM promo_claims WHERE code = ?", (code.upper(),))
         self.conn.commit()
+
+    def buy_gift_code_from_wallet(self, user_id: int, coins_per_user: float, max_users: int) -> dict[str, Any]:
+        """Allow any regular user to buy a shareable Promo/Gift Code using their Coin wallet."""
+        if self.get_int("user_gift_buy_enabled", 1) != 1:
+            return {"ok": False, "error": "Gift code purchases are currently paused by Admin."}
+        per_u = round(max(1.0, float(coins_per_user)), 2)
+        uses = max(1, min(500, int(max_users)))
+        total_cost = round(per_u * uses, 2)
+        cur = self.conn.cursor()
+        row = cur.execute("SELECT balance FROM users WHERE user_id = ?", (user_id,)).fetchone()
+        if not row or round(float(row["balance"]), 2) + 1e-6 < total_cost:
+            return {"ok": False, "error": f"Insufficient balance. Need {self.fmt_coins(total_cost)}."}
+        code = generate_random_gift_code("GIFT", 8)
+        while cur.execute("SELECT 1 FROM promo_codes WHERE code = ?", (code,)).fetchone():
+            code = generate_random_gift_code("GIFT", 8)
+        cur.execute("UPDATE users SET balance = MAX(0.0, ROUND(balance - ?, 4)) WHERE user_id = ?", (total_cost, user_id))
+        cur.execute(
+            "INSERT INTO promo_codes (code, amount, max_uses, current_uses, created_by, created_at) VALUES (?, ?, ?, 0, ?, ?)",
+            (code, per_u, uses, user_id, config.full_date_ist()),
+        )
+        self.conn.commit()
+        return {
+            "ok": True,
+            "code": code,
+            "coins_per_user": per_u,
+            "max_users": uses,
+            "total_cost": total_cost,
+            "new_balance": float(self.get_user(user_id)["balance"]),
+        }
 
     def claim_promo(self, code: str, user_id: int) -> tuple[bool, str, float]:
         clean = (code or "").strip().upper()
@@ -845,7 +1171,7 @@ class Database:
         total = int(row["c"]) if row else 0
         return max(0, total - len(hidden))
 
-    # ---------- FamGateway Deposits ----------
+    # ---------- FamGateway Deposits (Wallet + User Gift Cards + Tier/Flash Bonuses) ----------
     def create_deposit(
         self,
         order_id: str,
@@ -855,15 +1181,27 @@ class Database:
         qr_msg_id: int = 0,
         status_msg_id: int = 0,
         coins_credited: float | None = None,
+        pay_type: str = "wallet",
+        meta_json: str = "",
+        bonus_coins: float = 0.0,
     ) -> float:
-        coins = round(float(coins_credited), 2) if coins_credited is not None else self.inr_to_coins(amount)
+        if coins_credited is not None:
+            coins = round(float(coins_credited), 2)
+            b_coins = round(float(bonus_coins), 2)
+        elif pay_type == "wallet":
+            brk = self.calculate_deposit_coins_breakdown(amount)
+            coins = brk["total_coins"]
+            b_coins = brk["total_bonus_coins"]
+        else:
+            coins = self.inr_to_coins(amount)
+            b_coins = 0.0
         self.conn.execute(
             """
             INSERT OR REPLACE INTO deposits
-            (order_id, user_id, amount, coins_credited, status, chat_id, qr_msg_id, status_msg_id, created_at)
-            VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+            (order_id, user_id, amount, coins_credited, bonus_coins, pay_type, meta_json, status, chat_id, qr_msg_id, status_msg_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
             """,
-            (order_id, user_id, round(amount, 2), coins, chat_id, qr_msg_id, status_msg_id, config.full_date_ist()),
+            (order_id, user_id, round(amount, 2), coins, b_coins, pay_type, meta_json, chat_id, qr_msg_id, status_msg_id, config.full_date_ist()),
         )
         self.conn.commit()
         return coins
@@ -890,21 +1228,48 @@ class Database:
         if not row:
             return None
         amount = float(row["amount"])
+        pay_type = str(row["pay_type"] or "wallet")
+        meta: dict[str, Any] = {}
+        try:
+            if row["meta_json"]:
+                meta = json.loads(str(row["meta_json"]))
+        except Exception:
+            meta = {}
         coins = float(row["coins_credited"] or 0.0)
+        bonus_coins = float(row["bonus_coins"] or 0.0)
         if coins <= 0:
-            coins = self.inr_to_coins(amount)
+            brk = self.calculate_deposit_coins_breakdown(amount) if pay_type == "wallet" else {"total_coins": self.inr_to_coins(amount), "total_bonus_coins": 0.0}
+            coins = brk["total_coins"]
+            bonus_coins = brk["total_bonus_coins"]
         user_id = int(row["user_id"])
         cur.execute(
-            "UPDATE deposits SET status = 'success', coins_credited = ?, utr = ?, sender_name = ?, paid_at = ? WHERE order_id = ? AND status = 'pending'",
-            (coins, utr or "", sender_name or "", config.full_date_ist(), order_id),
+            "UPDATE deposits SET status = 'success', coins_credited = ?, bonus_coins = ?, utr = ?, sender_name = ?, paid_at = ? WHERE order_id = ? AND status = 'pending'",
+            (coins, bonus_coins, utr or "", sender_name or "", config.full_date_ist(), order_id),
         )
         if cur.rowcount == 0:
             self.conn.rollback()
             return None
-        cur.execute(
-            "UPDATE users SET balance = ROUND(balance + ?, 2), total_paid_inr = ROUND(total_paid_inr + ?, 2) WHERE user_id = ?",
-            (coins, amount, user_id),
-        )
+
+        gift_code = ""
+        if pay_type == "giftcard":
+            per_u = round(max(1.0, float(meta.get("coins_per_user", coins))), 2)
+            max_u = max(1, int(meta.get("max_users", 1)))
+            gift_code = generate_random_gift_code("GIFT", 8)
+            while cur.execute("SELECT 1 FROM promo_codes WHERE code = ?", (gift_code,)).fetchone():
+                gift_code = generate_random_gift_code("GIFT", 8)
+            cur.execute(
+                "INSERT INTO promo_codes (code, amount, max_uses, current_uses, created_by, created_at) VALUES (?, ?, ?, 0, ?, ?)",
+                (gift_code, per_u, max_u, user_id, config.full_date_ist()),
+            )
+            cur.execute(
+                "UPDATE users SET total_paid_inr = ROUND(total_paid_inr + ?, 2) WHERE user_id = ?",
+                (amount, user_id),
+            )
+        else:
+            cur.execute(
+                "UPDATE users SET balance = ROUND(balance + ?, 4), total_paid_inr = ROUND(total_paid_inr + ?, 2) WHERE user_id = ?",
+                (coins, amount, user_id),
+            )
         self.conn.commit()
         user = self.get_user(user_id)
         return {
@@ -913,6 +1278,10 @@ class Database:
             "user_name": user["full_name"] or user["username"] or "User",
             "amount": amount,
             "coins_credited": coins,
+            "bonus_coins": bonus_coins,
+            "pay_type": pay_type,
+            "gift_code": gift_code,
+            "gift_meta": meta,
             "utr": utr,
             "sender_name": sender_name,
             "new_balance": float(user["balance"]),
@@ -981,6 +1350,55 @@ class Database:
         self.conn.commit()
         return self.get_order_by_code(order_code)
 
+    def create_diamond_order(
+        self,
+        user_id: int,
+        ds_item: dict[str, Any],
+        link: str,
+        waiting_period: str,
+    ) -> dict[str, Any] | None:
+        """Deduct FREE Diamonds (never Coins) for an Admin-curated Diamond Store service."""
+        d_cost = round(float(ds_item["diamond_price"]), 2)
+        cur = self.conn.cursor()
+        user = cur.execute("SELECT COALESCE(diamonds, 0) AS d FROM users WHERE user_id = ?", (user_id,)).fetchone()
+        if not user or round(float(user["d"]), 2) + 1e-6 < d_cost:
+            return None
+        now = config.full_date_ist()
+        cur.execute(
+            "UPDATE users SET diamonds = MAX(0.0, ROUND(COALESCE(diamonds, 0) - ?, 2)), orders_count = orders_count + 1 WHERE user_id = ?",
+            (d_cost, user_id),
+        )
+        temp_code = f"TMPD-{user_id}-{int(config.now_ist().timestamp())}"
+        cur.execute(
+            """
+            INSERT INTO orders
+            (order_code, user_id, service_id, service_name, category, link, quantity,
+             provider_cost, charged_amount, charged_coins, payment_currency, charged_diamonds, profit, status, waiting_period, refill_eligible, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'Diamond Store 💎', ?, ?, 0.0, 0.0, 0.0, 'diamonds', ?, 0.0, 'pending', ?, 0, ?, ?)
+            """,
+            (
+                temp_code,
+                user_id,
+                int(ds_item["service_id"]),
+                str(ds_item["title"]),
+                link,
+                int(ds_item["quantity"]),
+                d_cost,
+                waiting_period,
+                now,
+                now,
+            ),
+        )
+        order_pk = int(cur.lastrowid or 1)
+        order_code = f"SV{10000 + order_pk}"
+        cur.execute("UPDATE orders SET order_code = ? WHERE id = ?", (order_code, order_pk))
+        self.conn.commit()
+        return self.get_order_by_code(order_code)
+
+    def set_order_log_msg_id(self, order_code: str, log_msg_id: int) -> None:
+        self.conn.execute("UPDATE orders SET log_msg_id = ? WHERE order_code = ?", (int(log_msg_id), order_code))
+        self.conn.commit()
+
     def get_order_by_code(self, order_code: str) -> dict[str, Any] | None:
         row = self.conn.execute("SELECT * FROM orders WHERE order_code = ?", (order_code,)).fetchone()
         return dict(row) if row else None
@@ -1007,23 +1425,33 @@ class Database:
             (new_status, config.full_date_ist(), order_code),
         )
         refund_coins_out = 0.0
+        refund_diamonds_out = 0.0
         if new_status == "refunded":
-            charged_inr = float(order.get("charged_amount") or 0.0)
-            if self.is_fair_revalue_enabled() and charged_inr > 0:
-                refund_coins = self.inr_to_coins(charged_inr)
+            if str(order.get("payment_currency") or "coins") == "diamonds":
+                refund_diamonds_out = round(float(order.get("charged_diamonds") or 0.0), 2)
+                if refund_diamonds_out > 0:
+                    cur.execute(
+                        "UPDATE users SET diamonds = ROUND(COALESCE(diamonds, 0) + ?, 2) WHERE user_id = ?",
+                        (refund_diamonds_out, int(order["user_id"])),
+                    )
             else:
-                refund_coins = float(order.get("charged_coins") or 0.0)
-                if refund_coins <= 0:
+                charged_inr = float(order.get("charged_amount") or 0.0)
+                if self.is_fair_revalue_enabled() and charged_inr > 0:
                     refund_coins = self.inr_to_coins(charged_inr)
-            refund_coins_out = refund_coins
-            cur.execute(
-                "UPDATE users SET balance = ROUND(balance + ?, 4) WHERE user_id = ?",
-                (refund_coins, int(order["user_id"])),
-            )
+                else:
+                    refund_coins = float(order.get("charged_coins") or 0.0)
+                    if refund_coins <= 0:
+                        refund_coins = self.inr_to_coins(charged_inr)
+                refund_coins_out = refund_coins
+                cur.execute(
+                    "UPDATE users SET balance = ROUND(balance + ?, 4) WHERE user_id = ?",
+                    (refund_coins, int(order["user_id"])),
+                )
         self.conn.commit()
         updated = self.get_order_by_code(order_code)
         if updated and new_status == "refunded":
             updated["refunded_coins"] = refund_coins_out
+            updated["refunded_diamonds"] = refund_diamonds_out
         return updated
 
     def mark_order_refill_requested(self, order_code: str) -> dict[str, Any] | None:

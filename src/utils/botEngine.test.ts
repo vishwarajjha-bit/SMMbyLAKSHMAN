@@ -183,6 +183,37 @@ test('buildPythonBotFiles generates 15-file enterprise bundle with Dynamic Coins
   assert.match(uiTheme, /<blockquote>/);
   assert.match(uiTheme, /<tg-emoji emoji-id=/);
 
+  // New enterprise upgrades: strict classifier, bonus tiers, flash sales, daily check-in, Diamond Store, user gift buy, coin transfers, favorites, bulk multi-link, & Log Channel order dispatch
+  assert.match(catalogPy, /_detect_app_strict/);
+  assert.doesNotMatch(catalogPy, /"insta",/);
+  assert.match(dbPy, /deposit_bonus_tiers_json/);
+  assert.match(dbPy, /calculate_deposit_coins_breakdown/);
+  assert.match(dbPy, /claim_daily_checkin/);
+  assert.match(dbPy, /set_flash_offer/);
+  assert.match(dbPy, /diamond_services/);
+  assert.match(dbPy, /create_diamond_order/);
+  assert.match(dbPy, /buy_gift_code_from_wallet/);
+  assert.match(dbPy, /transfer_coins/);
+  assert.match(dbPy, /toggle_favorite/);
+  assert.match(dbPy, /set_order_log_msg_id/);
+  assert.match(adminPy, /adm:dep_tiers/);
+  assert.match(adminPy, /adm:flash_setup_deposit/);
+  assert.match(adminPy, /adm:flash_setup_discount/);
+  assert.match(adminPy, /adm:flash_skip_heading/);
+  assert.match(adminPy, /adm:checkin_menu/);
+  assert.match(adminPy, /adm:transfer_menu/);
+  assert.match(adminPy, /adm:dstore_list/);
+  assert.match(adminPy, /adm:ord_view:/);
+  assert.match(adminPy, /_build_log_order_card/);
+  assert.match(botPy, /menu:dstore/);
+  assert.match(botPy, /menu:favorites/);
+  assert.match(botPy, /menu:checkin/);
+  assert.match(botPy, /menu:buy_gift/);
+  assert.match(botPy, /menu:transfer/);
+  assert.match(botPy, /bulk:confirm/);
+  assert.match(botPy, /_dispatch_order_to_log_channel/);
+  assert.doesNotMatch(botPy, /_alert_admins_new_order/);
+
   // Reflects dynamic config values
   assert.match(configPy, /DEFAULT_MARGIN_PERCENT.*45/);
   assert.match(configPy, /DEFAULT_COINS_PER_INR.*150/);

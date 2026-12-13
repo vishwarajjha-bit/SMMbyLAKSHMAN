@@ -557,18 +557,18 @@ export default function App() {
                     </li>
                     <li className="py-3">
                       <div className="font-semibold text-slate-900">
-                        02. Zero-Fee UPI Progress Bar + Official PNG &amp; PDF Invoices
+                        02. Deposit Bonus Tiers, 2-Mode Flash Sales &amp; Zero-Fee UPI Invoices
                       </div>
                       <p className="text-slate-600 text-xs mt-1 leading-relaxed">
-                        Generates local crisp UPI QRs via <span className="font-mono text-slate-800">famgateway</span> + <span className="font-mono text-slate-800">qrcode</span>, animates a live payment scanning progress bar beneath the QR, and sends a dark-navy PNG receipt + A4 PDF invoice showing both <strong>+{config.coinName}</strong> and <strong>₹ Paid</strong>.
+                        Admin configures volume bonus tiers (₹X+ → +Y%) and 1-click Flash Sales (extra UPI bonus or flat order discount with optional custom event heading &amp; auto-broadcast). UPI settlements via <span className="font-mono text-slate-800">famgateway</span> auto-deliver dark-navy PNG + A4 PDF invoices.
                       </p>
                     </li>
                     <li className="py-3">
                       <div className="font-semibold text-slate-900">
-                        03. {config.coinName} Referrals, Auto VIP Discounts &amp; 1-Tap Re-Order / Refill
+                        03. Free Referral 💎 Diamonds Store, Daily Check-In, Transfers, Gift Buy &amp; Bulk Orders
                       </div>
                       <p className="text-slate-600 text-xs mt-1 leading-relaxed">
-                        Admin sets exact {config.coinName}/referral (default {config.referralCoins}), VIP Referral Limit + Discount %, and Reseller Deposit Tier %. Users enjoy a multi-tab quoted <strong>Help &amp; Guide</strong>, 1-tap <strong>Re-Order</strong>, and 1-tap <strong>Refill Requests</strong>.
+                        Referrals grant free <strong>💎 Diamonds</strong> spendable only on Admin-selected Diamond Store services. Includes Daily Check-In streaks, user-to-user {config.coinName} transfers (Admin fee %), user-bought Gift Codes (Wallet or UPI), ⭐ Favorites, 2–20 link Bulk Orders, and zero-spam Log Channel order cards with direct action buttons.
                       </p>
                     </li>
                     <li className="py-3 last:pb-0">

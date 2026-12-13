@@ -58,6 +58,12 @@ class AdminHandlersMixin:
         role_txt = "Super Owner (Full Authority)" if is_owner else "Delegated Admin"
         status_txt = "STOPPED (Maintenance)" if stopped else "LIVE & RUNNING"
 
+        flash = self.db.get_flash_offer()
+        flash_line = (
+            f"Active Offer: <b>{esc_html(flash['heading'] or 'Limited-Time Offer')}</b> ({'+' if flash['mode'] == 'deposit_bonus' else '-'}{flash['percent']:g}% {'Deposit Bonus' if flash['mode'] == 'deposit_bonus' else 'Order Discount'})"
+            if flash["active"]
+            else "Flash Offer: <b>OFF</b>"
+        )
         text = premium_card(
             emojis,
             "admin",
@@ -70,12 +76,15 @@ class AdminHandlersMixin:
                 f"Today UPI: <b>₹{stats['deposits_today']:.2f}</b> | All-Time: <b>₹{stats['deposits_all']:.2f}</b>",
                 f"Completed Profit: <b>₹{stats['profit']:.2f}</b> | Margin: <b>+{self.db.get_margin_percent():g}%</b>",
                 f"Credit Rate: <b>₹100 = {self.db.fmt_coins(self.db.inr_to_coins(100))}</b> ({config.fmt_num(self.db.get_coins_per_inr())}/₹)",
+                flash_line,
                 f"Synced Services: <b>{stats['services']}</b> | Wait: <b>{esc_html(self.db.get_waiting_period())}</b>",
             ],
             footer="Tip: Send /update anytime to auto git-pull & restart the bot.",
         )
 
         rows: list[list[dict[str, Any]]] = []
+        if self._can(user_id, "orders"):
+            rows.append([btn(f"Pending Orders ({stats['pending_orders']})", callback_data="adm:orders", style="success" if stats["pending_orders"] > 0 else "primary", emojis=emojis, icon_key="clock")])
         if self._can(user_id, "service_control"):
             if stopped:
                 rows.append([btn("RESTART BOT SERVICES (GO LIVE)", callback_data="adm:svc_restart", style="success", emojis=emojis, icon_key="check")])
@@ -149,41 +158,57 @@ class AdminHandlersMixin:
             stats = self.db.get_admin_stats()
             ref_on = "ON" if self.db.get_int("referral_enabled", 1) == 1 else "OFF"
             wel_on = "ON" if self.db.get_int("bonus_enabled", 0) == 1 else "OFF"
-            ref_bonus = self.db.get_float("ref_bonus", config.DEFAULT_REFERRAL_COINS)
-            vip_target = self.db.get_int("vip_ref_target", 10)
-            vip_disc = self.db.get_float("vip_ref_discount_pct", 5.0)
-            dep_target = self.db.get_float("vip_deposit_target", 1000.0)
-            dep_disc = self.db.get_float("vip_deposit_discount_pct", 8.0)
-            packs_txt = ", ".join(f"₹{p}" for p in self.db.get_deposit_packs())
+            ref_d = self.db.get_float("ref_diamonds", 1.0)
+            tiers = self.db.get_deposit_bonus_tiers()
+            tiers_txt = ", ".join(f"₹{config.fmt_num(t['min_inr'])}→+{t['bonus_pct']:g}%" for t in tiers) or "None"
+            chk = self.db.get_checkin_config()
+            trf = self.db.get_transfer_config()
+            flash = self.db.get_flash_offer()
+            d_svcs = len(self.db.list_diamond_services(active_only=False))
+            flash_txt = (
+                f"<b>ON</b> ({esc_html(flash['heading'] or 'Limited-Time')} · {'+' if flash['mode'] == 'deposit_bonus' else '-'}{flash['percent']:g}%)"
+                if flash["active"]
+                else "<b>OFF</b>"
+            )
             text = premium_card(
                 emojis,
                 "wallet",
-                "Economy, Credits, UPI & Promos",
+                "Economy, Offers, Diamonds & Promos",
                 [
                     f"Credit Rate: <b>₹100 = {self.db.fmt_coins(self.db.inr_to_coins(100))}</b> ({config.fmt_num(self.db.get_coins_per_inr())}/₹)",
-                    f"Deposit Packs: <b>{packs_txt}</b>",
-                    f"Today UPI Deposits: <b>₹{stats['deposits_today']:.2f}</b> ({stats['deposits_today_count']})",
-                    f"All-Time UPI Deposits: <b>₹{stats['deposits_all']:.2f}</b> ({stats['deposits_all_count']})",
-                    f"Users Wallet Total: <b>{self.db.fmt_coins(stats['wallets_total'])}</b> (~₹{stats['wallets_total_inr']:.2f})",
-                    f"Pending UPI Requests: <b>{stats['pending_upi']}</b>",
-                    f"Referral: <b>{ref_on}</b> ({self.db.fmt_coins(ref_bonus)}/ref | {vip_target} refs -> -{vip_disc:g}% OFF)",
-                    f"Reseller Deposit Tier: <b>₹{config.fmt_num(dep_target)}</b> -> <b>-{dep_disc:g}% OFF</b>",
+                    f"Deposit Bonus Tiers: <b>{tiers_txt}</b>",
+                    f"Flash / Festival Offer: {flash_txt}",
+                    f"Daily Check-In: <b>{'ON' if chk['enabled'] else 'OFF'}</b> (Base {self.db.fmt_coins(chk['base_coins'])}, +{config.fmt_num(chk['streak_step'])}/day)",
+                    f"Coin Transfer: <b>{'ON' if trf['enabled'] else 'OFF'}</b> (Fee: <b>{trf['fee_pct']:g}%</b>, Min: {self.db.fmt_coins(trf['min_coins'])})",
+                    f"Referrals & Diamonds: <b>{ref_on}</b> (<b>{self.db.fmt_diamonds(ref_d)}</b>/ref · <b>{d_svcs}</b> Diamond Services)",
+                    f"Today UPI: <b>₹{stats['deposits_today']:.2f}</b> | All-Time: <b>₹{stats['deposits_all']:.2f}</b>",
+                    f"Users Wallet Pool: <b>{self.db.fmt_coins(stats['wallets_total'])}</b> (~₹{stats['wallets_total_inr']:.2f})",
                     f"Welcome Gift: <b>{wel_on}</b> ({self.db.fmt_coins(self.db.get_float('welcome_bonus', 0.0))})",
                 ],
             )
             if self._can(user_id, "wallet"):
-                rows.append([btn("Credit Rate & Deposit Packs", callback_data="adm:coin_settings", style="success", emojis=emojis, icon_key="fire")])
                 rows.append([
-                    btn(f"Add / Cut {self.db.get_coin_name()}", callback_data="adm:credit_menu", style="success", emojis=emojis, icon_key="wallet"),
-                    btn(f"Pending UPI ({stats['pending_upi']})", callback_data="adm:pending_upi", style="primary", emojis=emojis, icon_key="clock"),
+                    btn("Credit Rate & Packs", callback_data="adm:coin_settings", style="success", emojis=emojis, icon_key="fire"),
+                    btn("Deposit Bonus Tiers", callback_data="adm:dep_tiers", style="success", emojis=emojis, icon_key="star"),
                 ])
-                rows.append([btn("Detailed Revenue & Daily Report", callback_data="adm:stats", style="primary", emojis=emojis, icon_key="chart")])
+                rows.append([
+                    btn("Flash / Festival Offer", callback_data="adm:flash_menu", style="danger" if flash["active"] else "primary", emojis=emojis, icon_key="bolt"),
+                    btn("Daily Check-In Coins", callback_data="adm:checkin_menu", style="primary", emojis=emojis, icon_key="gift"),
+                ])
+                rows.append([
+                    btn("Coin Transfer Fee", callback_data="adm:transfer_menu", style="primary", emojis=emojis, icon_key="wallet"),
+                    btn(f"Add / Cut {self.db.get_coin_name()}", callback_data="adm:credit_menu", style="primary", emojis=emojis, icon_key="wallet"),
+                ])
+                rows.append([
+                    btn(f"Pending UPI ({stats['pending_upi']})", callback_data="adm:pending_upi", style="primary", emojis=emojis, icon_key="clock"),
+                    btn("Revenue & Report", callback_data="adm:stats", style="primary", emojis=emojis, icon_key="chart"),
+                ])
             if self._can(user_id, "promos"):
-                rows.append([btn("Promo / Gift Codes", callback_data="adm:promos", style="success", emojis=emojis, icon_key="gift")])
+                rows.append([btn("Promo Codes & User Gift Buy", callback_data="adm:promos", style="success", emojis=emojis, icon_key="gift")])
             if self._can(user_id, "referral"):
                 rows.append([
-                    btn("Referral & VIP Discounts", callback_data="adm:ref_settings", style="primary", emojis=emojis, icon_key="crown"),
-                    btn("Welcome Gift Settings", callback_data="adm:welcome_settings", style="primary", emojis=emojis, icon_key="star"),
+                    btn("Referrals & Diamond Store 💎", callback_data="adm:ref_settings", style="success", emojis=emojis, icon_key="crown"),
+                    btn("Welcome Gift", callback_data="adm:welcome_settings", style="primary", emojis=emojis, icon_key="star"),
                 ])
 
         elif cat == "users":
@@ -356,24 +381,63 @@ class AdminHandlersMixin:
             await self.show_admin_home(chat_id, user_id, msg_id)
             return True
 
-        # ---- Orders Queue & Status Actions ----
+        # ---- Orders Queue, Single Order View & Log Channel Action Buttons ----
         if action == "orders" and self._can(user_id, "orders"):
             await self.api.answer_callback(cb_id)
             await self._show_pending_orders(chat_id, msg_id)
             return True
 
-        if action == "ord" and len(parts) == 4 and self._can(user_id, "orders"):
+        if action == "ord_view" and len(parts) >= 3 and self._can(user_id, "orders"):
+            order = self.db.get_order_by_code(parts[2])
+            if not order:
+                await self.api.answer_callback(cb_id, "Order not found.", show_alert=True)
+                return True
+            await self.api.answer_callback(cb_id)
+            await self._show_single_order_admin(chat_id, msg_id, order)
+            return True
+
+        if action == "ord" and len(parts) == 4:
+            if not self._can(user_id, "orders"):
+                await self.api.answer_callback(cb_id, "Only Admin / Owner can update orders.", show_alert=True)
+                return True
             order_code, new_status = parts[2], parts[3]
             if new_status not in ("processing", "completed", "refunded"):
                 await self.api.answer_callback(cb_id, "Invalid status.")
                 return True
-            order = self.db.update_order_status(order_code, new_status)
-            if not order:
+            prev_order = self.db.get_order_by_code(order_code)
+            if not prev_order:
                 await self.api.answer_callback(cb_id, "Order not found.", show_alert=True)
                 return True
-            await self.api.answer_callback(cb_id, f"Order {order_code} -> {new_status.upper()}")
-            await self._notify_order_status(order, user_id)
-            await self._show_pending_orders(chat_id, msg_id)
+            if prev_order["status"] in ("completed", "refunded"):
+                await self.api.answer_callback(cb_id, f"Order #{order_code} is already {prev_order['status'].upper()}.", show_alert=True)
+                return True
+            order = self.db.update_order_status(order_code, new_status)
+            if not order:
+                await self.api.answer_callback(cb_id, "Order update failed.", show_alert=True)
+                return True
+            await self.api.answer_callback(cb_id, f"Order #{order_code} -> {new_status.upper()}")
+            actor = self.db.get_user(user_id)
+            actor_lbl = f"@{actor['username']}" if actor.get("username") else (actor.get("full_name") or f"Admin {user_id}")
+            log_ch = self.db.get_int("log_channel_id", 0)
+            is_channel_tap = log_ch != 0 and chat_id == log_ch
+            await self._notify_order_status(order, user_id, skip_new_log=is_channel_tap)
+            if is_channel_tap:
+                # Edit the exact Log Channel order card in place with live status & remaining action buttons
+                card_txt, card_kb = self._build_log_order_card(order, updated_by=actor_lbl)
+                try:
+                    await self.api.edit_message_text(chat_id, msg_id, card_txt, reply_markup=card_kb)
+                except Exception:
+                    pass
+            else:
+                # Also sync the Log Channel post if one exists
+                log_mid = int(order.get("log_msg_id") or 0)
+                if log_ch and log_mid:
+                    card_txt, card_kb = self._build_log_order_card(order, updated_by=actor_lbl)
+                    try:
+                        await self.api.edit_message_text(log_ch, log_mid, card_txt, reply_markup=card_kb)
+                    except Exception:
+                        pass
+                await self._show_pending_orders(chat_id, msg_id)
             return True
 
         if action == "refill_done" and len(parts) >= 3 and self._can(user_id, "orders"):
@@ -409,11 +473,14 @@ class AdminHandlersMixin:
                 )
             except Exception:
                 pass
+            log_ch = self.db.get_int("log_channel_id", 0)
+            is_ch_tap = log_ch != 0 and chat_id == log_ch
+            kb_done = None if is_ch_tap else markup([[btn("Admin Room", callback_data="adm:home", style="primary")]])
             await self._send_or_edit(
                 chat_id,
                 msg_id,
                 premium_card(emojis, "check", f"Refill Completed — #{order_code}", [f"Customer <code>{order['user_id']}</code> has been notified."]),
-                markup([[btn("Admin Room", callback_data="adm:home", style="primary")]]),
+                kb_done,
             )
             return True
 
@@ -760,7 +827,145 @@ class AdminHandlersMixin:
             await self._show_promos_menu(chat_id, msg_id, notice=f"Promo {code} broadcasted to {sent} users!")
             return True
 
-        # ---- Referral & Welcome Gift Settings ----
+        # ---- Deposit Bonus Tiers ----
+        if action == "dep_tiers" and self._can(user_id, "wallet"):
+            await self.api.answer_callback(cb_id)
+            await self._show_dep_tiers_menu(chat_id, msg_id)
+            return True
+
+        if action == "dep_tier_add" and self._can(user_id, "wallet"):
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": "adm_dep_tier_add"}
+            await self._send_or_edit(
+                chat_id,
+                msg_id,
+                premium_card(
+                    emojis,
+                    "star",
+                    "Add / Update Deposit Bonus Tier",
+                    [
+                        "Send: <code>MIN_INR BONUS_PERCENT</code>",
+                        "Examples:",
+                        "• <code>500 5</code> (₹500+ deposit gets +5% extra Coins)",
+                        "• <code>1000 10</code> (₹1,000+ deposit gets +10% extra Coins)",
+                        "• <code>2500 15</code> (₹2,500+ deposit gets +15% extra Coins)",
+                    ],
+                ),
+                markup([[btn("Cancel", callback_data="adm:dep_tiers", style="danger")]]),
+            )
+            return True
+
+        if action == "dep_tier_del" and len(parts) >= 3 and self._can(user_id, "wallet"):
+            try:
+                self.db.remove_deposit_bonus_tier(float(parts[2]))
+            except Exception:
+                pass
+            await self.api.answer_callback(cb_id, "Deposit bonus tier removed.")
+            await self._show_dep_tiers_menu(chat_id, msg_id)
+            return True
+
+        if action == "dep_tier_clear" and self._can(user_id, "wallet"):
+            self.db.clear_deposit_bonus_tiers()
+            await self.api.answer_callback(cb_id, "All deposit bonus tiers cleared.")
+            await self._show_dep_tiers_menu(chat_id, msg_id)
+            return True
+
+        # ---- 1-Click Flash Sale / Festival Offer (2 Modes + Custom Heading + Auto-Broadcast) ----
+        if action == "flash_menu" and self._can(user_id, "wallet"):
+            await self.api.answer_callback(cb_id)
+            await self._show_flash_menu(chat_id, msg_id)
+            return True
+
+        if action == "flash_off" and self._can(user_id, "wallet"):
+            self.db.set_flash_offer("off", 0.0, "")
+            await self.api.answer_callback(cb_id, "Flash Sale / Festival Offer turned OFF.")
+            await self.send_log("#FLASH_OFFER_ENDED", "alert", self.db.get_user(user_id), [("Status", "Disabled")])
+            await self._show_flash_menu(chat_id, msg_id)
+            return True
+
+        if action in ("flash_setup_deposit", "flash_setup_discount") and self._can(user_id, "wallet"):
+            await self.api.answer_callback(cb_id)
+            mode = "deposit_bonus" if action == "flash_setup_deposit" else "order_discount"
+            self.states[user_id] = {"step": "adm_flash_pct", "mode": mode}
+            title = "Setup Extra % Bonus on UPI Deposits" if mode == "deposit_bonus" else "Setup Flat % Discount on Orders"
+            hint = (
+                "Enter the extra bonus % to award on all UPI deposits (1 to 100).\nExample: <code>10</code> for +10% Extra Bonus Coins."
+                if mode == "deposit_bonus"
+                else "Enter the flat discount % on all SMM orders (1 to 50).\nExample: <code>15</code> for Flat 15% OFF."
+            )
+            await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "bolt", f"{title} — Step 1/2", [hint]), markup([[btn("Cancel", callback_data="adm:flash_menu", style="danger")]]))
+            return True
+
+        if action == "flash_skip_heading" and self._can(user_id, "wallet"):
+            st = self.states.get(user_id)
+            if not st or st.get("step") != "adm_flash_heading":
+                await self.api.answer_callback(cb_id, "Session expired.", show_alert=True)
+                return True
+            await self.api.answer_callback(cb_id, "Applying generic Limited-Time Offer & broadcasting...")
+            mode = str(st["mode"])
+            pct = float(st["percent"])
+            self.states.pop(user_id, None)
+            await self._apply_and_broadcast_flash_offer(chat_id, msg_id, user_id, mode, pct, "")
+            return True
+
+        # ---- Daily Check-In Streak Settings ----
+        if action == "checkin_menu" and self._can(user_id, "wallet"):
+            await self.api.answer_callback(cb_id)
+            await self._show_checkin_menu(chat_id, msg_id)
+            return True
+
+        if action == "checkin_toggle" and self._can(user_id, "wallet"):
+            cur = self.db.get_int("checkin_enabled", 1)
+            self.db.set_setting("checkin_enabled", "0" if cur == 1 else "1")
+            await self.api.answer_callback(cb_id, "Daily Check-In toggled.")
+            await self._show_checkin_menu(chat_id, msg_id)
+            return True
+
+        if action in ("checkin_base", "checkin_step", "checkin_max") and self._can(user_id, "wallet"):
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": f"adm_{action}"}
+            cn = self.db.get_coin_name()
+            prompts_c = {
+                "checkin_base": (f"Set Day 1 Check-In {cn}", f"Enter free {cn} given on Day 1 check-in (e.g. <code>25</code> or <code>50</code>)."),
+                "checkin_step": (f"Set Daily Streak Increment ({cn})", f"Extra {cn} added for each consecutive day (e.g. <code>10</code> -> Day 1: 25, Day 2: 35, Day 3: 45)."),
+                "checkin_max": ("Set Max Streak Cap (Days)", "Maximum streak days before reward caps (1 to 30, e.g. <code>7</code>)."),
+            }
+            t_c, d_c = prompts_c[action]
+            await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "gift", t_c, [d_c]), markup([[btn("Cancel", callback_data="adm:checkin_menu", style="danger")]]))
+            return True
+
+        # ---- Coin Transfer Fee Settings ----
+        if action == "transfer_menu" and self._can(user_id, "wallet"):
+            await self.api.answer_callback(cb_id)
+            await self._show_transfer_menu(chat_id, msg_id)
+            return True
+
+        if action == "transfer_toggle" and self._can(user_id, "wallet"):
+            cur = self.db.get_int("transfer_enabled", 1)
+            self.db.set_setting("transfer_enabled", "0" if cur == 1 else "1")
+            await self.api.answer_callback(cb_id, "User-to-User Transfer toggled.")
+            await self._show_transfer_menu(chat_id, msg_id)
+            return True
+
+        if action in ("transfer_fee", "transfer_min") and self._can(user_id, "wallet"):
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": f"adm_{action}"}
+            cn = self.db.get_coin_name()
+            if action == "transfer_fee":
+                t_t, d_t = "Set Coin Transfer Fee (%)", "Enter transfer fee percentage (0 to 50).\nExample: <code>2</code> for 2% fee, or <code>0</code> for Free transfers."
+            else:
+                t_t, d_t = f"Set Minimum Transfer ({cn})", f"Enter minimum {cn} required per user-to-user transfer (e.g. <code>100</code>)."
+            await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "wallet", t_t, [d_t]), markup([[btn("Cancel", callback_data="adm:transfer_menu", style="danger")]]))
+            return True
+
+        if action == "toggle_user_gift" and self._can(user_id, "promos"):
+            cur = self.db.get_int("user_gift_buy_enabled", 1)
+            self.db.set_setting("user_gift_buy_enabled", "0" if cur == 1 else "1")
+            await self.api.answer_callback(cb_id, "User Gift Code buying toggled.")
+            await self._show_promos_menu(chat_id, msg_id)
+            return True
+
+        # ---- Referral Diamonds & Exclusive Diamond Store ----
         if action == "ref_settings" and self._can(user_id, "referral"):
             await self.api.answer_callback(cb_id)
             await self._show_ref_settings(chat_id, msg_id)
@@ -773,12 +978,11 @@ class AdminHandlersMixin:
             await self._show_ref_settings(chat_id, msg_id)
             return True
 
-        if action in ("ref_bonus", "ref_vip", "ref_disc", "dep_target", "dep_disc") and self._can(user_id, "referral"):
+        if action in ("ref_diamonds", "ref_vip", "ref_disc", "dep_target", "dep_disc") and self._can(user_id, "referral"):
             await self.api.answer_callback(cb_id)
             self.states[user_id] = {"step": f"adm_{action}"}
-            cn = self.db.get_coin_name()
             prompts = {
-                "ref_bonus": (f"Set {cn} Per Verified Referral", f"Send exact <b>{cn}</b> rewarded per verified referral — decimals supported!\nExamples: <code>25</code>, <code>50</code>, <code>100</code>, <code>130</code>"),
+                "ref_diamonds": ("Set 💎 Diamonds Per Verified Referral", "Send exact <b>💎 Diamonds</b> rewarded per verified referral (decimals supported!).\nExamples: <code>0.5</code>, <code>1</code>, <code>2</code>, <code>5</code>\nNote: Referrals give FREE Diamonds usable ONLY in your Diamond Store!"),
                 "ref_vip": ("Set VIP Referral Limit", "How many verified referrals unlock the VIP Referral Discount?\nExample: <code>10</code>"),
                 "ref_disc": ("Set VIP Referral Discount %", "Enter automatic order discount % unlocked once a user hits the VIP Referral Limit (0 to 50).\nExample: <code>5</code> for 5% OFF."),
                 "dep_target": ("Set Reseller Deposit Target ₹", "Total UPI deposits (₹) needed to unlock the Reseller Deposit Discount.\nExample: <code>1000</code>"),
@@ -786,6 +990,85 @@ class AdminHandlersMixin:
             }
             title, lbl = prompts[action]
             await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "crown", title, [lbl]), markup([[btn("Cancel", callback_data="adm:ref_settings", style="danger")]]))
+            return True
+
+        if action == "dstore_list" and self._can(user_id, "referral"):
+            await self.api.answer_callback(cb_id)
+            await self._show_diamond_store_admin(chat_id, msg_id)
+            return True
+
+        if action == "dstore_add" and self._can(user_id, "referral"):
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": "adm_dstore_add"}
+            await self._send_or_edit(
+                chat_id,
+                msg_id,
+                premium_card(
+                    emojis,
+                    "star",
+                    "Add Diamond-Only Service 💎",
+                    [
+                        "Send: <code>SERVICE_ID QUANTITY DIAMOND_PRICE</code>",
+                        "Examples:",
+                        "• <code>101 100 5</code> (Service #101 · 100 qty for 5 💎)",
+                        "• <code>401 50 3</code> (Service #401 · 50 qty for 3 💎)",
+                        "",
+                        "You can also append a custom label after the 3rd value:",
+                        "<code>101 100 5 IG Real Followers Pack</code>",
+                    ],
+                ),
+                markup([[btn("Cancel", callback_data="adm:dstore_list", style="danger")]]),
+            )
+            return True
+
+        if action == "dstore_edit" and len(parts) >= 3 and parts[2].isdigit() and self._can(user_id, "referral"):
+            ds = self.db.get_diamond_service(int(parts[2]))
+            if not ds:
+                await self.api.answer_callback(cb_id, "Diamond service not found.", show_alert=True)
+                return True
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": "adm_dstore_edit", "ds_id": int(parts[2])}
+            await self._send_or_edit(
+                chat_id,
+                msg_id,
+                premium_card(
+                    emojis,
+                    "star",
+                    f"Edit Diamond Service #{ds['id']}",
+                    [
+                        f"Service: <b>{esc_html(ds['title'])}</b>",
+                        f"Current: <b>{ds['quantity']:,} qty</b> for <b>{self.db.fmt_diamonds(ds['diamond_price'])}</b>",
+                        "Send new <code>QUANTITY DIAMOND_PRICE</code> (e.g. <code>200 8</code>):",
+                    ],
+                ),
+                markup([[btn("Cancel", callback_data="adm:dstore_list", style="danger")]]),
+            )
+            return True
+
+        if action == "dstore_del" and len(parts) >= 3 and parts[2].isdigit() and self._can(user_id, "referral"):
+            self.db.delete_diamond_service(int(parts[2]))
+            await self.api.answer_callback(cb_id, "Removed from Diamond Store.")
+            await self._show_diamond_store_admin(chat_id, msg_id)
+            return True
+
+        if action == "diamond_credit" and self._can(user_id, "referral"):
+            await self.api.answer_callback(cb_id)
+            self.states[user_id] = {"step": "adm_diamond_credit"}
+            await self._send_or_edit(
+                chat_id,
+                msg_id,
+                premium_card(
+                    emojis,
+                    "crown",
+                    "Add / Deduct User 💎 Diamonds",
+                    [
+                        "Send: <code>USER_ID_OR_USERNAME DIAMONDS_DELTA</code>",
+                        "• Add: <code>123456 10</code> (+10 💎)",
+                        "• Cut: <code>@username -5</code> (-5 💎)",
+                    ],
+                ),
+                markup([[btn("Cancel", callback_data="adm:ref_settings", style="danger")]]),
+            )
             return True
 
         if action == "welcome_settings" and self._can(user_id, "referral"):
@@ -1441,20 +1724,173 @@ class AdminHandlersMixin:
             await self._show_pin_hide_menu(chat_id, None)
             return True
 
-        if step in ("adm_ref_bonus", "adm_ref_vip", "adm_ref_disc", "adm_dep_target", "adm_dep_disc", "adm_welcome_amt"):
+        if step == "adm_dep_tier_add":
+            pieces = text.replace("%", "").replace("₹", "").split()
+            try:
+                assert len(pieces) == 2
+                m_inr = float(pieces[0])
+                b_pct = float(pieces[1])
+                assert m_inr >= 1 and 0.1 <= b_pct <= 200
+            except Exception:
+                await self.api.send_message(chat_id, quote("Format: <code>MIN_INR BONUS_PERCENT</code> (e.g. <code>500 5</code> or <code>1000 10</code>)."))
+                return True
+            self.db.upsert_deposit_bonus_tier(m_inr, b_pct)
+            self.states.pop(user_id, None)
+            await self.send_log("#DEPOSIT_TIER_UPDATED", "star", self.db.get_user(user_id), [("Tier", f"₹{config.fmt_num(m_inr)}+ -> +{b_pct:g}% Bonus")])
+            await self._show_dep_tiers_menu(chat_id, None)
+            return True
+
+        if step == "adm_flash_pct":
+            mode = str(st.get("mode", "deposit_bonus"))
+            max_p = 100.0 if mode == "deposit_bonus" else 50.0
+            try:
+                pct = round(float(text.replace("%", "").strip()), 2)
+                assert 0.5 <= pct <= max_p
+            except Exception:
+                await self.api.send_message(chat_id, quote(f"Enter a valid percentage between <code>0.5</code> and <code>{max_p:g}</code>."))
+                return True
+            self.states[user_id] = {"step": "adm_flash_heading", "mode": mode, "percent": pct}
+            offer_desc = f"+{pct:g}% Extra Bonus Coins on UPI Deposits" if mode == "deposit_bonus" else f"Flat {pct:g}% OFF on All Orders"
+            await self.api.send_message(
+                chat_id,
+                premium_card(
+                    emojis,
+                    "fire",
+                    "Flash / Festival Offer — Step 2/2",
+                    [
+                        f"Selected Offer: <b>{offer_desc}</b>",
+                        "",
+                        "Send a <b>Custom Event Heading</b> (e.g. <code>Diwali Mega Sale</code>, <code>Holi Festival Offer</code>, <code>Weekend Dhamaka</code>):",
+                        "OR tap <b>Skip Heading</b> below to broadcast as a generic Limited-Time Offer!",
+                    ],
+                ),
+                reply_markup=markup([
+                    [btn("Skip Heading (Limited-Time Offer)", callback_data="adm:flash_skip_heading", style="success", emojis=emojis, icon_key="bolt")],
+                    [btn("Cancel", callback_data="adm:flash_menu", style="danger")],
+                ]),
+            )
+            return True
+
+        if step == "adm_flash_heading":
+            mode = str(st.get("mode", "deposit_bonus"))
+            pct = float(st.get("percent", 0.0))
+            heading = text.strip()[:80]
+            self.states.pop(user_id, None)
+            await self._apply_and_broadcast_flash_offer(chat_id, None, user_id, mode, pct, heading)
+            return True
+
+        if step in ("adm_checkin_base", "adm_checkin_step", "adm_checkin_max"):
+            try:
+                val = round(float(text), 2)
+                assert val >= 0
+                if step == "adm_checkin_max":
+                    assert 1 <= int(val) <= 30
+            except Exception:
+                await self.api.send_message(chat_id, quote("Enter a valid number (for max streak: 1 to 30)."))
+                return True
+            self.states.pop(user_id, None)
+            if step == "adm_checkin_base":
+                self.db.set_setting("checkin_base_coins", val)
+            elif step == "adm_checkin_step":
+                self.db.set_setting("checkin_streak_step", val)
+            else:
+                self.db.set_setting("checkin_max_streak", int(val))
+            await self._show_checkin_menu(chat_id, None)
+            return True
+
+        if step in ("adm_transfer_fee", "adm_transfer_min"):
+            try:
+                val = round(float(text.replace("%", "").strip()), 2)
+                if step == "adm_transfer_fee":
+                    assert 0 <= val <= 50
+                else:
+                    assert val >= 1
+            except Exception:
+                await self.api.send_message(chat_id, quote("Enter a valid number (fee: 0–50%, min transfer: >= 1)."))
+                return True
+            self.states.pop(user_id, None)
+            if step == "adm_transfer_fee":
+                self.db.set_setting("transfer_fee_pct", val)
+                await self.send_log("#TRANSFER_FEE_UPDATED", "wallet", self.db.get_user(user_id), [("Transfer Fee", f"{val:g}%")])
+            else:
+                self.db.set_setting("transfer_min_coins", val)
+            await self._show_transfer_menu(chat_id, None)
+            return True
+
+        if step == "adm_dstore_add":
+            pieces = text.split(maxsplit=3)
+            try:
+                assert len(pieces) >= 3
+                sid = int(pieces[0])
+                qty = int(pieces[1])
+                d_price = round(float(pieces[2]), 2)
+                assert sid > 0 and qty >= 1 and d_price > 0
+            except Exception:
+                await self.api.send_message(chat_id, quote("Format: <code>SERVICE_ID QUANTITY DIAMOND_PRICE [Optional Title]</code>\nExample: <code>101 100 5</code>"))
+                return True
+            svc = self.db.get_service(sid)
+            custom_title = pieces[3].strip() if len(pieces) == 4 else (svc["name"] if svc else f"Service #{sid}")
+            self.db.add_diamond_service(sid, custom_title, qty, d_price)
+            self.states.pop(user_id, None)
+            await self.send_log("#DIAMOND_SERVICE_ADDED", "star", self.db.get_user(user_id), [("Service", f"#{sid} {custom_title[:45]}"), ("Pack", f"{qty:,} qty for {self.db.fmt_diamonds(d_price)}")])
+            await self._show_diamond_store_admin(chat_id, None)
+            return True
+
+        if step == "adm_dstore_edit":
+            ds_id = int(st.get("ds_id", 0))
+            pieces = text.split()
+            try:
+                assert len(pieces) == 2
+                qty = int(pieces[0])
+                d_price = round(float(pieces[1]), 2)
+                assert qty >= 1 and d_price > 0
+            except Exception:
+                await self.api.send_message(chat_id, quote("Format: <code>QUANTITY DIAMOND_PRICE</code> (e.g. <code>200 8</code>)."))
+                return True
+            self.db.update_diamond_service(ds_id, qty, d_price)
+            self.states.pop(user_id, None)
+            await self._show_diamond_store_admin(chat_id, None)
+            return True
+
+        if step == "adm_diamond_credit":
+            pieces = text.split()
+            if len(pieces) != 2:
+                await self.api.send_message(chat_id, quote("Format: <code>USER_ID_OR_USERNAME DIAMONDS_DELTA</code> (e.g. <code>123456 10</code>)"))
+                return True
+            target = self.db.find_user_by_query(pieces[0])
+            if not target:
+                await self.api.send_message(chat_id, quote("User not found in database."))
+                return True
+            try:
+                delta = round(float(pieces[1]), 2)
+            except Exception:
+                await self.api.send_message(chat_id, quote("Invalid numeric diamond amount."))
+                return True
+            new_d = self.db.adjust_diamonds(int(target["user_id"]), delta)
+            self.states.pop(user_id, None)
+            sign = "+" if delta >= 0 else "-"
+            await self.send_log("#DIAMONDS_MODIFIED", "crown", self.db.get_user(user_id), [("Target", f"{target['user_id']} ({self._u_label(target)})"), ("Change", f"{sign}{self.db.fmt_diamonds(abs(delta))}"), ("New Diamonds", self.db.fmt_diamonds(new_d))])
+            try:
+                await self.api.send_message(int(target["user_id"]), premium_card(emojis, "crown", "Diamonds Balance Updated 💎", [f"Admin adjusted: <b>{sign}{self.db.fmt_diamonds(abs(delta))}</b>", f"Current Diamonds: <b>{self.db.fmt_diamonds(new_d)}</b>"]))
+            except Exception:
+                pass
+            await self.api.send_message(chat_id, premium_card(emojis, "check", "Diamonds Updated 💎", [f"User: <b>{esc_html(self._u_label(target))}</b>", f"Change: <b>{sign}{self.db.fmt_diamonds(abs(delta))}</b>", f"New Balance: <b>{self.db.fmt_diamonds(new_d)}</b>"]), reply_markup=markup([[btn("Diamond Settings", callback_data="adm:ref_settings", style="primary")]]))
+            return True
+
+        if step in ("adm_ref_diamonds", "adm_ref_vip", "adm_ref_disc", "adm_dep_target", "adm_dep_disc", "adm_welcome_amt"):
             try:
                 val = round(float(text), 4)
                 assert val >= 0
             except Exception:
-                await self.api.send_message(chat_id, quote("Enter a valid non-negative number (e.g. <code>0.3</code> or <code>5</code>)."))
+                await self.api.send_message(chat_id, quote("Enter a valid non-negative number (e.g. <code>1</code> or <code>5</code>)."))
                 return True
             if step in ("adm_ref_disc", "adm_dep_disc") and val > 50:
                 await self.api.send_message(chat_id, quote("Discount percentage must be between <code>0</code> and <code>50</code>."))
                 return True
             self.states.pop(user_id, None)
-            if step == "adm_ref_bonus":
-                self.db.set_setting("ref_bonus", round(val, 2))
-                await self.send_log("#REF_BONUS_UPDATED", "crown", self.db.get_user(user_id), [("Per Referral", self.db.fmt_coins(round(val, 2)))])
+            if step == "adm_ref_diamonds":
+                self.db.set_setting("ref_diamonds", round(val, 2))
+                await self.send_log("#REF_DIAMONDS_UPDATED", "crown", self.db.get_user(user_id), [("Per Referral", self.db.fmt_diamonds(round(val, 2)))])
                 await self._show_ref_settings(chat_id, None)
             elif step == "adm_ref_vip":
                 self.db.set_setting("vip_ref_target", max(1, int(val)))
@@ -1810,63 +2246,148 @@ class AdminHandlersMixin:
                 continue
         return sent
 
+    def _build_log_order_card(self, order: dict[str, Any], updated_by: str = "") -> tuple[str, dict[str, Any] | None]:
+        emojis = self.db.get_emojis()
+        st = str(order.get("status", "pending")).lower()
+        is_diamond = str(order.get("payment_currency") or "coins") == "diamonds"
+        customer = self.db.get_user(int(order["user_id"]))
+        uname = f"@{customer['username']}" if customer.get("username") else "None"
+        o_coins = float(order.get("charged_coins") or self.db.inr_to_coins(float(order.get("charged_amount", 0.0))))
+        paid_str = (
+            f"{self.db.fmt_diamonds(float(order.get('charged_diamonds', 0.0)))} (FREE Diamond Store)"
+            if is_diamond
+            else f"{self.db.fmt_coins(o_coins)} (₹{float(order.get('charged_amount', 0.0)):.2f})"
+        )
+        badge_map = {
+            "pending": ("cart", "PENDING"),
+            "processing": ("bolt", "UNDER PROCESS"),
+            "completed": ("check", "COMPLETED"),
+            "refunded": ("cross", "REFUNDED"),
+        }
+        icon_k, status_lbl = badge_map.get(st, ("cart", st.upper()))
+        lines = [
+            f"Order ID: <code>#{order['order_code']}</code> | Status: <b>{status_lbl}</b>",
+            f"Customer: <b>{esc_html(customer.get('full_name') or 'User')}</b> ({esc_html(uname)}) | ID: <code>{order['user_id']}</code>",
+            f"Service: <b>#{order['service_id']} — {esc_html(order['service_name'])}</b>",
+            f"Target Link: <code>{esc_html(order['link'])}</code>",
+            f"Quantity: <b>{int(order['quantity']):,}</b>",
+            f"User Paid: <b>{paid_str}</b>",
+        ]
+        if not is_diamond:
+            lines.append(f"Provider Cost: <b>₹{float(order['provider_cost']):.2f}</b> | Profit: <b>₹{float(order['profit']):.2f}</b>")
+        lines.append(f"Time: <code>{esc_html(str(order.get('updated_at') or order.get('created_at') or config.full_date_ist()))}</code>")
+        if updated_by:
+            lines.append(f"Updated By: <b>{esc_html(updated_by)}</b>")
+
+        card = premium_card(emojis, icon_k, f"#NEW_ORDER | #{order['order_code']} — {status_lbl}", lines)
+        if st == "pending":
+            kb = markup([
+                [
+                    btn("Under Process", callback_data=f"adm:ord:{order['order_code']}:processing", style="primary", emojis=emojis, icon_key="clock"),
+                    btn("Mark Completed", callback_data=f"adm:ord:{order['order_code']}:completed", style="success", emojis=emojis, icon_key="check"),
+                ],
+                [btn("Cancel & Refund", callback_data=f"adm:ord:{order['order_code']}:refunded", style="danger", emojis=emojis, icon_key="cross")],
+            ])
+        elif st == "processing":
+            kb = markup([
+                [
+                    btn("Mark Completed", callback_data=f"adm:ord:{order['order_code']}:completed", style="success", emojis=emojis, icon_key="check"),
+                    btn("Cancel & Refund", callback_data=f"adm:ord:{order['order_code']}:refunded", style="danger", emojis=emojis, icon_key="cross"),
+                ],
+            ])
+        else:
+            kb = None
+        return card, kb
+
     async def _show_pending_orders(self, chat_id: int, msg_id: int | None) -> None:
         emojis = self.db.get_emojis()
-        orders = self.db.list_pending_orders(6)
+        orders = self.db.list_pending_orders(12)
         if not orders:
-            text = premium_card(emojis, "check", "Pending Manual Queue", ["All manual orders are cleared!"])
-            await self._send_or_edit(chat_id, msg_id, text, markup([[btn("Back", callback_data="adm:cat:orders", style="primary")]]))
+            text = premium_card(emojis, "check", "Pending Orders Queue", ["All pending orders are cleared!"])
+            await self._send_or_edit(chat_id, msg_id, text, markup([[btn("Admin Home", callback_data="adm:home", style="primary")]]))
             return
-        lines: list[str] = []
+        lines = [
+            f"Tap any order below to open full details & mark <b>Under Process</b>, <b>Completed</b>, or <b>Refund</b>:",
+            "",
+        ]
         rows: list[list[dict[str, Any]]] = []
         for o in orders:
-            o_coins = float(o.get("charged_coins") or self.db.inr_to_coins(float(o["charged_amount"])))
-            lines.append(
-                f"<b>#{o['order_code']}</b> [{o['status'].upper()}] | Svc <code>#{o['service_id']}</code>\n"
-                f"{esc_html(o['service_name'][:48])}\n"
-                f"Qty: <b>{o['quantity']:,}</b> | Paid: <b>{self.db.fmt_coins(o_coins)}</b> (₹{o['charged_amount']:.2f}) | Profit: <b>₹{o['profit']:.2f}</b>\n"
-                f"Link: <code>{esc_html(o['link'])}</code>"
-            )
+            is_d = str(o.get("payment_currency") or "coins") == "diamonds"
+            tag = "⚙️" if o["status"] == "processing" else "⏳"
+            paid = self.db.fmt_diamonds(o.get("charged_diamonds", 0.0)) if is_d else self.db.fmt_coins(o.get("charged_coins") or self.db.inr_to_coins(o["charged_amount"]))
+            lines.append(f"{tag} <b>#{o['order_code']}</b> · {esc_html(o['service_name'][:32])} · <b>{o['quantity']:,}</b> ({paid})")
             rows.append([
-                btn(f"{o['order_code']} Process", callback_data=f"adm:ord:{o['order_code']}:processing", style="primary", emojis=emojis, icon_key="clock"),
-                btn("Done", callback_data=f"adm:ord:{o['order_code']}:completed", style="success", emojis=emojis, icon_key="check"),
-                btn("Refund", callback_data=f"adm:ord:{o['order_code']}:refunded", style="danger", emojis=emojis, icon_key="cross"),
+                btn(f"{tag} #{o['order_code']} · {o['service_name'][:22]} ({o['quantity']:,})", callback_data=f"adm:ord_view:{o['order_code']}", style="primary" if o["status"] == "pending" else "success")
             ])
-        rows.append([btn("Back", callback_data="adm:cat:orders", style="danger")])
-        await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "clock", f"Pending Orders ({len(orders)})", ["\n\n".join(lines)]), markup(rows))
+        rows.append([btn("Refresh Queue", callback_data="adm:orders", style="success", emojis=emojis, icon_key="bolt"), btn("Admin Home", callback_data="adm:home", style="danger")])
+        await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "clock", f"Pending Orders ({len(orders)})", lines), markup(rows))
 
-    async def _notify_order_status(self, order: dict[str, Any], admin_id: int) -> None:
+    async def _show_single_order_admin(self, chat_id: int, msg_id: int | None, order: dict[str, Any]) -> None:
+        emojis = self.db.get_emojis()
+        card_txt, _ = self._build_log_order_card(order)
+        st = str(order.get("status", "pending")).lower()
+        rows: list[list[dict[str, Any]]] = []
+        if st == "pending":
+            rows.append([
+                btn("Under Process", callback_data=f"adm:ord:{order['order_code']}:processing", style="primary", emojis=emojis, icon_key="clock"),
+                btn("Mark Completed", callback_data=f"adm:ord:{order['order_code']}:completed", style="success", emojis=emojis, icon_key="check"),
+            ])
+            rows.append([btn("Cancel & Refund", callback_data=f"adm:ord:{order['order_code']}:refunded", style="danger", emojis=emojis, icon_key="cross")])
+        elif st == "processing":
+            rows.append([
+                btn("Mark Completed", callback_data=f"adm:ord:{order['order_code']}:completed", style="success", emojis=emojis, icon_key="check"),
+                btn("Cancel & Refund", callback_data=f"adm:ord:{order['order_code']}:refunded", style="danger", emojis=emojis, icon_key="cross"),
+            ])
+        rows.append([btn("Back to Pending Orders", callback_data="adm:orders", style="primary"), btn("Admin Home", callback_data="adm:home", style="danger")])
+        await self._send_or_edit(chat_id, msg_id, card_txt, markup(rows))
+
+    async def _notify_order_status(self, order: dict[str, Any], admin_id: int, skip_new_log: bool = False) -> None:
         emojis = self.db.get_emojis()
         st = order["status"]
         tag = f"#ORDER_{st.upper()}"
-        o_coins = float(order.get("charged_coins") or self.db.inr_to_coins(float(order["charged_amount"])))
-        await self.send_log(
-            tag,
-            "check" if st == "completed" else ("cross" if st == "refunded" else "clock"),
-            self.db.get_user(admin_id),
-            [
-                ("Order Code", order["order_code"]),
-                ("Customer ID", str(order["user_id"])),
-                ("Service", f"#{order['service_id']} {order['service_name'][:45]}"),
-                ("Qty / Paid", f"{order['quantity']:,} / {self.db.fmt_coins(o_coins)} (₹{order['charged_amount']:.2f})"),
-            ],
-        )
+        is_d = str(order.get("payment_currency") or "coins") == "diamonds"
+        o_coins = float(order.get("charged_coins") or self.db.inr_to_coins(float(order.get("charged_amount", 0.0))))
+        paid_txt = self.db.fmt_diamonds(order.get("charged_diamonds", 0.0)) if is_d else f"{self.db.fmt_coins(o_coins)} (₹{order['charged_amount']:.2f})"
+        if not skip_new_log:
+            await self.send_log(
+                tag,
+                "check" if st == "completed" else ("cross" if st == "refunded" else "clock"),
+                self.db.get_user(admin_id),
+                [
+                    ("Order Code", order["order_code"]),
+                    ("Customer ID", str(order["user_id"])),
+                    ("Service", f"#{order['service_id']} {order['service_name'][:45]}"),
+                    ("Qty / Paid", f"{order['quantity']:,} / {paid_txt}"),
+                ],
+            )
         if st == "processing":
-            msg = premium_card(emojis, "bolt", f"Order #{order['order_code']} Processing", [f"Service: <b>{esc_html(order['service_name'])}</b>", f"Quantity: <b>{order['quantity']:,}</b>", "Your order is now actively being fulfilled by our team."])
+            msg = premium_card(emojis, "bolt", f"Order #{order['order_code']} Under Process", [f"Service: <b>{esc_html(order['service_name'])}</b>", f"Quantity: <b>{order['quantity']:,}</b>", "Your order is now actively being fulfilled by our team."])
         elif st == "completed":
             msg = premium_card(emojis, "check", f"Order #{order['order_code']} Completed!", [f"Service: <b>{esc_html(order['service_name'])}</b>", f"Quantity: <b>{order['quantity']:,}</b>", "Delivery is complete. Thank you for ordering with us!"])
         else:
-            bal = self.db.get_user(int(order["user_id"]))["balance"]
-            ref_coins = float(order.get("refunded_coins") or o_coins)
-            msg = premium_card(
-                emojis,
-                "cross",
-                f"Order #{order['order_code']} Refunded",
-                [
-                    f"Refunded: <b>+{self.db.fmt_coins(ref_coins)}</b> (₹{order['charged_amount']:.2f} fair value at current rate).",
-                    f"Updated Balance: <b>{self.db.fmt_coins(bal)}</b>",
-                ],
-            )
+            u = self.db.get_user(int(order["user_id"]))
+            if is_d:
+                ref_d = float(order.get("refunded_diamonds") or order.get("charged_diamonds") or 0.0)
+                msg = premium_card(
+                    emojis,
+                    "cross",
+                    f"Order #{order['order_code']} Refunded",
+                    [
+                        f"Refunded: <b>+{self.db.fmt_diamonds(ref_d)}</b> back to your Diamond wallet.",
+                        f"Updated Diamonds: <b>{self.db.fmt_diamonds(u.get('diamonds', 0.0))}</b>",
+                    ],
+                )
+            else:
+                ref_coins = float(order.get("refunded_coins") or o_coins)
+                msg = premium_card(
+                    emojis,
+                    "cross",
+                    f"Order #{order['order_code']} Refunded",
+                    [
+                        f"Refunded: <b>+{self.db.fmt_coins(ref_coins)}</b> (₹{order['charged_amount']:.2f} fair value at current rate).",
+                        f"Updated Balance: <b>{self.db.fmt_coins(u['balance'])}</b>",
+                    ],
+                )
         try:
             await self.api.send_message(int(order["user_id"]), msg)
         except Exception:
@@ -1904,10 +2425,12 @@ class AdminHandlersMixin:
             f"Global Margin: <b>+{self.db.get_margin_percent():g}%</b> (auto-applied to all {cn} prices)",
             f"Fair Wallet Auto-Revalue: <b>{'ON ✅ (Exact ₹ value preserved)' if fair_on else 'OFF ❌'}</b>",
             "",
-            "<b>Live Deposit Pack List:</b>",
+            "<b>Live Deposit Pack List (with Active Bonuses):</b>",
         ]
         for p in packs:
-            lines.append(f"• ₹{p:,} → <b>{self.db.fmt_coins(self.db.inr_to_coins(p))}</b>")
+            brk = self.db.calculate_deposit_coins_breakdown(p)
+            b_tag = f" (+{brk['tier_pct'] + brk['flash_pct']:g}% Bonus)" if brk["total_bonus_coins"] > 0 else ""
+            lines.append(f"• ₹{p:,} → <b>{self.db.fmt_coins(brk['total_coins'])}</b>{b_tag}")
         kb = markup([
             [btn(f"Set {cn} Rate (₹ -> {cn})", callback_data="adm:set_coin_rate", style="success", emojis=emojis, icon_key="fire")],
             [btn(f"Fair Auto-Revalue: {'ON ✅' if fair_on else 'OFF ❌'}", callback_data="adm:toggle_fair_reval", style="success" if fair_on else "danger", emojis=emojis, icon_key="shield")],
@@ -1919,11 +2442,149 @@ class AdminHandlersMixin:
         ])
         await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "fire", f"{cn} Pricing & Deposit Packs", lines, footer="With Fair Auto-Revalue ON, changing rate scales all existing wallets to keep their exact ₹ value!"), kb)
 
+    async def _show_dep_tiers_menu(self, chat_id: int, msg_id: int | None) -> None:
+        emojis = self.db.get_emojis()
+        tiers = self.db.get_deposit_bonus_tiers()
+        lines = [
+            "Reward users with automatic extra bonus Coins when they deposit higher amounts:",
+            "",
+        ]
+        rows: list[list[dict[str, Any]]] = [[btn("Add / Edit Bonus Tier", callback_data="adm:dep_tier_add", style="success", emojis=emojis, icon_key="star")]]
+        if not tiers:
+            lines.append("No deposit bonus tiers configured yet.")
+        else:
+            for t in tiers:
+                lines.append(f"• Deposit <b>₹{config.fmt_num(t['min_inr'])}+</b> → <b>+{t['bonus_pct']:g}% Extra {esc_html(self.db.get_coin_name())}</b>")
+                rows.append([btn(f"Delete ₹{config.fmt_num(t['min_inr'])}+ (+{t['bonus_pct']:g}%)", callback_data=f"adm:dep_tier_del:{t['min_inr']}", style="danger", emojis=emojis, icon_key="cross")])
+            rows.append([btn("Clear All Tiers", callback_data="adm:dep_tier_clear", style="danger")])
+        rows.append([btn("Back", callback_data="adm:cat:economy", style="primary")])
+        await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "star", "Deposit Volume Bonus Tiers", lines), markup(rows))
+
+    async def _show_flash_menu(self, chat_id: int, msg_id: int | None) -> None:
+        emojis = self.db.get_emojis()
+        f = self.db.get_flash_offer()
+        if f["active"]:
+            mode_lbl = "Extra Bonus on UPI Deposits" if f["mode"] == "deposit_bonus" else "Flat Discount on All Orders"
+            lines = [
+                f"Status: <b>ACTIVE 🔥</b>",
+                f"Event Heading: <b>{esc_html(f['heading'] or 'Limited-Time Offer (Generic)')}</b>",
+                f"Offer Type: <b>{mode_lbl}</b>",
+                f"Percentage: <b>{'+' if f['mode'] == 'deposit_bonus' else '-'}{f['percent']:g}%</b>",
+            ]
+        else:
+            lines = [
+                "Status: <b>OFF</b>",
+                "Pick one of the 2 offer modes below, set %, optionally add a Custom Event Heading, and apply — all users will automatically receive a live broadcast!",
+            ]
+        rows = [
+            [btn("Extra % Bonus on UPI Deposits", callback_data="adm:flash_setup_deposit", style="success", emojis=emojis, icon_key="wallet")],
+            [btn("Flat % Discount on All Orders", callback_data="adm:flash_setup_discount", style="primary", emojis=emojis, icon_key="fire")],
+        ]
+        if f["active"]:
+            rows.append([btn("Turn OFF Active Offer", callback_data="adm:flash_off", style="danger", emojis=emojis, icon_key="cross")])
+        rows.append([btn("Back", callback_data="adm:cat:economy", style="danger")])
+        await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "bolt", "Flash Sale & Festival Offer Mode", lines), markup(rows))
+
+    async def _apply_and_broadcast_flash_offer(
+        self, chat_id: int, msg_id: int | None, admin_id: int, mode: str, pct: float, heading: str
+    ) -> None:
+        emojis = self.db.get_emojis()
+        offer = self.db.set_flash_offer(mode, pct, heading)
+        cn = self.db.get_coin_name()
+        is_dep = mode == "deposit_bonus"
+        if heading:
+            title = f"{heading} — {'EXTRA BONUS' if is_dep else 'MEGA DISCOUNT'}!"
+            body = [
+                f"<b>{esc_html(heading)}</b> ke liye special offer live ho gaya hai!",
+                f"{'Har UPI Deposit par milega' if is_dep else 'Sabhi SMM Services par milega'}: <b>{'+' + config.fmt_num(pct) + '% Extra Bonus ' + esc_html(cn) if is_dep else 'Flat ' + config.fmt_num(pct) + '% OFF'}</b>!",
+                "Abhi tap karein aur limited-time event ka fayda uthayein!",
+            ]
+        else:
+            title = "Limited-Time Flash Offer Live!"
+            body = [
+                "<b>Limited-Time Offer</b> abhi live hai!",
+                f"{'Har UPI Deposit par milega' if is_dep else 'Sabhi SMM Services par milega'}: <b>{'+' + config.fmt_num(pct) + '% Extra Bonus ' + esc_html(cn) if is_dep else 'Flat ' + config.fmt_num(pct) + '% OFF'}</b>!",
+                "Jaldi grab karein — offer kisi bhi waqt band ho sakta hai!",
+            ]
+        bcast_card = premium_card(emojis, "fire", title, body)
+        bcast_kb = markup([[btn(f"Add {cn} Now" if is_dep else "Order Now with Discount", callback_data="menu:deposit" if is_dep else "menu:apps", style="success", emojis=emojis, icon_key="bolt")]])
+        sent = await self._broadcast_raw(self.db.list_all_user_ids(), bcast_card, bcast_kb)
+        await self.send_log(
+            "#FLASH_OFFER_ACTIVATED",
+            "fire",
+            self.db.get_user(admin_id),
+            [
+                ("Heading", heading or "Limited-Time Offer (Generic)"),
+                ("Offer", f"+{pct:g}% UPI Bonus" if is_dep else f"-{pct:g}% Order Discount"),
+                ("Broadcasted To", f"{sent} users"),
+            ],
+        )
+        await self._send_or_edit(
+            chat_id,
+            msg_id,
+            premium_card(
+                emojis,
+                "check",
+                "Offer Live & Broadcast Sent!",
+                [
+                    f"Event: <b>{esc_html(offer['heading'] or 'Limited-Time Offer')}</b>",
+                    f"Value: <b>{'+' if is_dep else '-'}{pct:g}%</b> ({'UPI Deposit Bonus' if is_dep else 'Order Discount'})",
+                    f"Delivered to: <b>{sent}</b> members!",
+                ],
+            ),
+            markup([[btn("Flash Offer Menu", callback_data="adm:flash_menu", style="primary"), btn("Admin Home", callback_data="adm:home", style="danger")]]),
+        )
+
+    async def _show_checkin_menu(self, chat_id: int, msg_id: int | None) -> None:
+        emojis = self.db.get_emojis()
+        cfg = self.db.get_checkin_config()
+        cn = self.db.get_coin_name()
+        day_max = round(cfg["base_coins"] + (cfg["max_streak"] - 1) * cfg["streak_step"], 2)
+        lines = [
+            f"Status: <b>{'ENABLED ✅' if cfg['enabled'] else 'DISABLED ❌'}</b>",
+            f"Day 1 Reward: <b>{self.db.fmt_coins(cfg['base_coins'])}</b>",
+            f"Daily Streak Step: <b>+{self.db.fmt_coins(cfg['streak_step'])}</b> / day",
+            f"Max Streak Cap: <b>Day {cfg['max_streak']}</b> (<b>{self.db.fmt_coins(day_max)}</b>/day)",
+        ]
+        kb = markup([
+            [btn("Disable Check-In" if cfg["enabled"] else "Enable Check-In", callback_data="adm:checkin_toggle", style="danger" if cfg["enabled"] else "success")],
+            [
+                btn(f"Day 1 {cn}", callback_data="adm:checkin_base", style="primary", emojis=emojis, icon_key="gift"),
+                btn("Streak +Step", callback_data="adm:checkin_step", style="primary", emojis=emojis, icon_key="fire"),
+            ],
+            [btn(f"Max Streak ({cfg['max_streak']}d)", callback_data="adm:checkin_max", style="primary", emojis=emojis, icon_key="star")],
+            [btn("Back", callback_data="adm:cat:economy", style="danger")],
+        ])
+        await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "gift", "Daily Check-In Streak Rewards", lines), kb)
+
+    async def _show_transfer_menu(self, chat_id: int, msg_id: int | None) -> None:
+        emojis = self.db.get_emojis()
+        cfg = self.db.get_transfer_config()
+        lines = [
+            f"User-to-User Transfers: <b>{'ENABLED ✅' if cfg['enabled'] else 'DISABLED ❌'}</b>",
+            f"Transfer Fee: <b>{cfg['fee_pct']:g}%</b> (charged on sender)",
+            f"Minimum Transfer: <b>{self.db.fmt_coins(cfg['min_coins'])}</b>",
+        ]
+        kb = markup([
+            [btn("Disable Transfers" if cfg["enabled"] else "Enable Transfers", callback_data="adm:transfer_toggle", style="danger" if cfg["enabled"] else "success")],
+            [
+                btn(f"Set Fee ({cfg['fee_pct']:g}%)", callback_data="adm:transfer_fee", style="success", emojis=emojis, icon_key="wallet"),
+                btn("Set Min Amount", callback_data="adm:transfer_min", style="primary", emojis=emojis, icon_key="chart"),
+            ],
+            [btn("Back", callback_data="adm:cat:economy", style="danger")],
+        ])
+        await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "wallet", "User-to-User Coin Transfer Settings", lines), kb)
+
     async def _show_promos_menu(self, chat_id: int, msg_id: int | None, notice: str = "") -> None:
         emojis = self.db.get_emojis()
         promos = self.db.list_promos(8)
+        user_buy_on = self.db.get_int("user_gift_buy_enabled", 1) == 1
         lines = [f"<b>{esc_html(notice)}</b>"] if notice else []
-        rows: list[list[dict[str, Any]]] = [[btn("Create New Promo Code", callback_data="adm:promo_new", style="success", emojis=emojis, icon_key="gift")]]
+        lines.append(f"Normal User Gift Code Buying: <b>{'ENABLED ✅' if user_buy_on else 'DISABLED ❌'}</b>")
+        rows: list[list[dict[str, Any]]] = [
+            [btn("Create New Promo Code", callback_data="adm:promo_new", style="success", emojis=emojis, icon_key="gift")],
+            [btn(f"User Gift Buy: {'ON ✅' if user_buy_on else 'OFF ❌'}", callback_data="adm:toggle_user_gift", style="primary" if user_buy_on else "danger", emojis=emojis, icon_key="wallet")],
+        ]
         if not promos:
             lines.append("No promo codes created yet.")
         else:
@@ -1934,7 +2595,7 @@ class AdminHandlersMixin:
                     btn("Delete", callback_data=f"adm:promo_del:{p['code']}", style="danger", emojis=emojis, icon_key="cross"),
                 ])
         rows.append([btn("Back", callback_data="adm:cat:economy", style="danger")])
-        await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "gift", "Promo / Gift Codes", lines), markup(rows))
+        await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "gift", "Promo Codes & User Gift Buy", lines), markup(rows))
 
     async def _show_app_margins(self, chat_id: int, msg_id: int | None) -> None:
         emojis = self.db.get_emojis()
@@ -1981,38 +2642,63 @@ class AdminHandlersMixin:
         ])
         await self._send_or_edit(chat_id, msg_id, text, kb)
 
+    async def _show_diamond_store_admin(self, chat_id: int, msg_id: int | None) -> None:
+        emojis = self.db.get_emojis()
+        items = self.db.list_diamond_services(active_only=False)
+        lines = [
+            "Users can spend their free Referral <b>💎 Diamonds</b> ONLY on the services listed here:",
+            "",
+        ]
+        rows: list[list[dict[str, Any]]] = [[btn("Add Diamond Service 💎", callback_data="adm:dstore_add", style="success", emojis=emojis, icon_key="star")]]
+        if not items:
+            lines.append("No Diamond Store services configured yet. Tap Add above to pick any Service ID, Qty & Diamond Price!")
+        else:
+            for it in items:
+                lines.append(f"• <b>#{it['id']}</b> (Svc #{it['service_id']}) — {esc_html(it['title'][:36])} | <b>{it['quantity']:,} qty</b> = <b>{self.db.fmt_diamonds(it['diamond_price'])}</b>")
+                rows.append([
+                    btn(f"Edit #{it['id']} ({self.db.fmt_diamonds(it['diamond_price'])})", callback_data=f"adm:dstore_edit:{it['id']}", style="primary"),
+                    btn("Delete", callback_data=f"adm:dstore_del:{it['id']}", style="danger", emojis=emojis, icon_key="cross"),
+                ])
+        rows.append([btn("Back to Referral & Diamonds", callback_data="adm:ref_settings", style="danger")])
+        await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "crown", f"Exclusive Diamond Store ({len(items)})", lines), markup(rows))
+
     async def _show_ref_settings(self, chat_id: int, msg_id: int | None) -> None:
         emojis = self.db.get_emojis()
         on = self.db.get_int("referral_enabled", 1) == 1
-        ref_bonus = self.db.get_float("ref_bonus", config.DEFAULT_REFERRAL_COINS)
+        ref_d = self.db.get_float("ref_diamonds", 1.0)
+        d_count = len(self.db.list_diamond_services(active_only=False))
         vip_target = self.db.get_int("vip_ref_target", 10)
         vip_disc = self.db.get_float("vip_ref_discount_pct", 5.0)
         dep_target = self.db.get_float("vip_deposit_target", 1000.0)
         dep_disc = self.db.get_float("vip_deposit_discount_pct", 8.0)
-        cn = self.db.get_coin_name()
         text = premium_card(
             emojis,
             "crown",
-            "Referral Rewards & Auto VIP Discounts",
+            "Referrals (💎 Diamonds), Diamond Store & VIP",
             [
                 f"Referral System: <b>{'ENABLED' if on else 'DISABLED'}</b>",
-                f"Reward per Verified Referral: <b>{self.db.fmt_coins(ref_bonus)}</b>",
+                f"Reward per Verified Referral: <b>{self.db.fmt_diamonds(ref_d)}</b> (FREE Diamonds, NOT Coins)",
+                f"Diamond-Only Services Configured: <b>{d_count}</b>",
                 f"VIP Referral Limit: <b>{vip_target} Referrals</b> -> Unlocks <b>-{vip_disc:g}% OFF</b>",
                 f"Reseller Deposit Tier: <b>₹{config.fmt_num(dep_target)}</b> UPI -> Unlocks <b>-{dep_disc:g}% OFF</b>",
             ],
-            footer="Users automatically receive the highest discount tier they unlock on all SMM packages!",
+            footer="Referral Diamonds can ONLY be spent inside your curated Diamond Store!",
         )
         kb = markup([
-            [btn("Disable Referral" if on else "Enable Referral", callback_data="adm:ref_toggle", style="danger" if on else "success")],
+            [btn(f"Manage Diamond Store Services ({d_count}) 💎", callback_data="adm:dstore_list", style="success", emojis=emojis, icon_key="star")],
             [
-                btn(f"Set {cn} Per Ref", callback_data="adm:ref_bonus", style="success", emojis=emojis, icon_key="wallet"),
-                btn("Set VIP Ref Limit", callback_data="adm:ref_vip", style="primary", emojis=emojis, icon_key="crown"),
+                btn(f"Set 💎 Per Ref ({config.fmt_num(ref_d)})", callback_data="adm:ref_diamonds", style="success", emojis=emojis, icon_key="crown"),
+                btn("Add / Cut User 💎", callback_data="adm:diamond_credit", style="primary", emojis=emojis, icon_key="wallet"),
             ],
-            [btn(f"Set VIP Ref Discount ({vip_disc:g}%)", callback_data="adm:ref_disc", style="primary", emojis=emojis, icon_key="fire")],
+            [
+                btn("Set VIP Ref Limit", callback_data="adm:ref_vip", style="primary", emojis=emojis, icon_key="crown"),
+                btn(f"VIP Disc ({vip_disc:g}%)", callback_data="adm:ref_disc", style="primary", emojis=emojis, icon_key="fire"),
+            ],
             [
                 btn("Deposit Target ₹", callback_data="adm:dep_target", style="primary", emojis=emojis, icon_key="chart"),
                 btn(f"Deposit Disc ({dep_disc:g}%)", callback_data="adm:dep_disc", style="primary", emojis=emojis, icon_key="star"),
             ],
+            [btn("Disable Referral" if on else "Enable Referral", callback_data="adm:ref_toggle", style="danger" if on else "success")],
             [btn("Back", callback_data="adm:cat:economy", style="danger")],
         ])
         await self._send_or_edit(chat_id, msg_id, text, kb)
@@ -2042,6 +2728,7 @@ class AdminHandlersMixin:
             [
                 f"Name: <b>{esc_html(u['full_name'])}</b> (@{esc_html(u['username'] or 'none')})",
                 f"Wallet Balance: <b>{self.db.fmt_coins(u['balance'])}</b> (~₹{self.db.coins_to_inr(u['balance']):.2f})",
+                f"Free Diamonds: <b>{self.db.fmt_diamonds(u.get('diamonds', 0.0))}</b> | Check-In Streak: <b>{int(u.get('checkin_streak', 0))}d</b>",
                 f"Total Paid (UPI): <b>₹{u['total_paid_inr']:.2f}</b> | Spent: <b>{self.db.fmt_coins(u['total_spent'])}</b>",
                 f"Orders Placed: <b>{u['orders_count']}</b> | Referrals: <b>{u['referrals']}</b>",
                 f"VIP Progress: <code>{bar}</code> <b>{pct}%</b>",

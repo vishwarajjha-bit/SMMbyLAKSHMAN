@@ -20,6 +20,8 @@ BACKUP_TABLES = [
     "services_cache",
     "deposits",
     "orders",
+    "diamond_services",
+    "user_favorites",
 ]
 
 
