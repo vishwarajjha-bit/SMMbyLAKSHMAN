@@ -49,7 +49,7 @@ BOT_TOKEN: str = os.getenv("BOT_TOKEN", "").strip()
 _raw_owner = os.getenv("SUPER_OWNER_ID") or os.getenv("ADMIN_IDS", "123456789").split(",")[0]
 DEFAULT_SUPER_OWNER_ID: int = int(_raw_owner.strip()) if _raw_owner.strip().isdigit() else 123456789
 
-OWNER_USERNAME: str = os.getenv("OWNER_USERNAME", "smmvault_support").strip().lstrip("@")
+OWNER_USERNAME: str = os.getenv("OWNER_USERNAME", "lakshmanX").strip().lstrip("@")
 SUPPORT_USERNAME: str = os.getenv("SUPPORT_USERNAME", OWNER_USERNAME).strip().lstrip("@")
 BOT_NAME: str = os.getenv("BOT_NAME", "SMMVault Prime").strip()
 

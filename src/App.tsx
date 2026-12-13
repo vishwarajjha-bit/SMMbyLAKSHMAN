@@ -100,9 +100,14 @@ function loadSavedConfig(): BotConfig {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_BOT_CONFIG;
     const parsed = JSON.parse(raw) as Partial<BotConfig>;
+    const sup =
+      !parsed.supportUsername || parsed.supportUsername === 'smmvault_support'
+        ? DEFAULT_BOT_CONFIG.supportUsername
+        : parsed.supportUsername;
     return {
       ...DEFAULT_BOT_CONFIG,
       ...parsed,
+      supportUsername: sup,
       emojis: {
         ...DEFAULT_BOT_CONFIG.emojis,
         ...(parsed.emojis || {}),

@@ -234,6 +234,11 @@ test('buildPythonBotFiles generates 15-file enterprise bundle with Dynamic Coins
   assert.match(receiptPy, /_make_carbon_background/);
   assert.match(botPy, /get_user_profile_photo_id/);
   assert.match(botPy, /user_photo_bytes=buyer_photo_bytes/);
+  assert.match(botPy, /https:\/\/t\.me\/\{sup_u\}/);
+  assert.match(adminPy, /adm:set_support/);
+  assert.match(dbPy, /def set_support_username/);
+  assert.match(dbPy, /_migrate_legacy_support_placeholder/);
+  assert.equal(DEFAULT_BOT_CONFIG.supportUsername, 'lakshmanX');
 
   // Reflects dynamic config values
   assert.match(configPy, /DEFAULT_MARGIN_PERCENT.*45/);

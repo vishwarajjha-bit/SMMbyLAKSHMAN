@@ -124,7 +124,8 @@ class AdminHandlersMixin:
                 f"Completed Profit: <b>₹{stats['profit']:.2f}</b> | Margin: <b>+{self.db.get_margin_percent():g}%</b>",
                 f"Credit Rate: <b>₹100 = {self.db.fmt_coins(self.db.inr_to_coins(100))}</b> ({config.fmt_num(self.db.get_coins_per_inr())}/₹)",
                 flash_line,
-                f"Synced Services: <b>{stats['services']}</b> | Wait: <b>{esc_html(self.db.get_waiting_period())}</b>",
+                f"Support ID: <b>@{esc_html(self.db.get_support_username())}</b> | Wait: <b>{esc_html(self.db.get_waiting_period())}</b>",
+                f"Synced Services: <b>{stats['services']}</b>",
             ],
             footer="Tip: Send /update anytime to auto git-pull & restart the bot.",
         )
@@ -285,11 +286,13 @@ class AdminHandlersMixin:
 
         elif cat == "ui":
             intro_on = "ON" if self.db.get_int("start_intro_enabled", 1) == 1 else "OFF"
+            sup_u = self.db.get_support_username()
             text = premium_card(
                 emojis,
                 "star",
                 "Broadcast & 3D Premium UI",
                 [
+                    f"Support ID: <b>@{esc_html(sup_u)}</b>",
                     f"Configured 3D Emoji Slots: <b>{len(emojis)}</b>",
                     f"First-Time /start Intro Effect: <b>{intro_on}</b>",
                 ],
@@ -298,6 +301,7 @@ class AdminHandlersMixin:
             if self._can(user_id, "broadcast"):
                 rows.append([btn("Targeted Broadcast", callback_data="adm:broadcast_menu", style="success", emojis=emojis, icon_key="fire")])
             if self._can(user_id, "emojis"):
+                rows.append([btn(f"Edit Support ID (@{sup_u})", callback_data="adm:set_support", style="success", emojis=emojis, icon_key="support")])
                 rows.append([btn(f"Edit All Bot Emojis ({len(emojis)})", callback_data="adm:emojis:0", style="primary", emojis=emojis, icon_key="star")])
                 rows.append([btn("First-Time /start Intro Settings", callback_data="adm:intro_menu", style="primary", emojis=emojis, icon_key="crown")])
 
@@ -337,16 +341,19 @@ class AdminHandlersMixin:
 
         elif cat == "owner" and self.db.is_super_owner(user_id):
             admins = self.db.list_admins()
+            sup_u = self.db.get_support_username()
             text = premium_card(
                 emojis,
                 "crown",
                 "Super Owner & Security",
                 [
                     f"Super Owner ID: <code>{self.db.get_super_owner_id()}</code>",
+                    f"Active Support ID: <b>@{esc_html(sup_u)}</b>",
                     f"Total Configured Admins: <b>{len(admins)}</b>",
                 ],
                 footer="You can also send /update directly in DM to pull GitHub updates & auto-restart.",
             )
+            rows.append([btn(f"Edit Support ID (@{sup_u})", callback_data="adm:set_support", style="primary", emojis=emojis, icon_key="support")])
             rows.append([btn("Pull GitHub Update & Restart", callback_data="adm:git_update", style="success", emojis=emojis, icon_key="bolt")])
             rows.append([btn("Manage Admins & Split Powers", callback_data="adm:admins_list", style="primary", emojis=emojis, icon_key="admin")])
             rows.append([btn("Transfer Super Ownership", callback_data="adm:transfer_owner", style="danger", emojis=emojis, icon_key="crown")])
@@ -1314,6 +1321,27 @@ class AdminHandlersMixin:
             await self._show_emoji_editor(chat_id, msg_id, 0)
             return True
 
+        if action == "set_support" and (self._can(user_id, "emojis") or self.db.is_super_owner(user_id)):
+            await self.api.answer_callback(cb_id)
+            cur_sup = self.db.get_support_username()
+            self.states[user_id] = {"step": "adm_set_support"}
+            await self._send_or_edit(
+                chat_id,
+                msg_id,
+                premium_card(
+                    emojis,
+                    "support",
+                    "Edit Official Support ID",
+                    [
+                        f"Current Support ID: <b>@{esc_html(cur_sup)}</b>",
+                        "Send the new Telegram Support username now (e.g. <code>@lakshmanX</code> or <code>lakshmanX</code>).",
+                        "This updates Support Desk, Direct DM button, Help &amp; Guide, Maintenance notices, and all PNG/PDF Receipts instantly!",
+                    ],
+                ),
+                markup([[btn("Cancel", callback_data="adm:cat:ui", style="danger", emojis=emojis, icon_key="arrow")]]),
+            )
+            return True
+
         if action == "intro_menu" and self._can(user_id, "emojis"):
             await self.api.answer_callback(cb_id)
             await self._show_intro_menu(chat_id, msg_id)
@@ -2215,6 +2243,44 @@ class AdminHandlersMixin:
                     [btn("Edit This Slot Again", callback_data=f"adm:emoji_set:{slot}:{page_n}", style="success", emojis=updated_emojis, icon_key=slot)],
                     [btn(f"Back to Emoji List (Page {page_n + 1})", callback_data=f"adm:emojis:{page_n}", style="primary", emojis=updated_emojis, icon_key="arrow")],
                 ]),
+            )
+            return True
+
+        if step == "adm_set_support":
+            raw_u = text.strip()
+            if "t.me/" in raw_u.lower():
+                raw_u = raw_u.split("t.me/", 1)[1].strip("/").split("?")[0].split("/")[0]
+            clean_u = raw_u.lstrip("@").strip()
+            if not re.fullmatch(r"[A-Za-z0-9_]{3,32}", clean_u):
+                await self.api.send_message(
+                    chat_id,
+                    premium_card(
+                        emojis,
+                        "alert",
+                        "Invalid Telegram Username",
+                        [
+                            "Please send a valid Telegram username (3–32 letters, numbers, or underscores).",
+                            "Example: <code>@lakshmanX</code> or <code>lakshmanX</code>",
+                        ],
+                    ),
+                    reply_markup=markup([[btn("Cancel", callback_data="adm:cat:ui", style="danger", emojis=emojis, icon_key="arrow")]]),
+                )
+                return True
+            self.states.pop(user_id, None)
+            saved_u = self.db.set_support_username(clean_u)
+            await self.send_log("#SUPPORT_ID_UPDATED", "support", self.db.get_user(user_id), [("New Support ID", f"@{saved_u}")])
+            await self.api.send_message(
+                chat_id,
+                premium_card(
+                    emojis,
+                    "check",
+                    "Support ID Updated!",
+                    [
+                        f"Active Support ID: <b>@{esc_html(saved_u)}</b>",
+                        "Updated everywhere — Support Desk, Direct DM button, Help, and all PNG/PDF Receipts!",
+                    ],
+                ),
+                reply_markup=markup([[btn("Back to Admin Room", callback_data="adm:home", style="primary", emojis=emojis, icon_key="admin")]]),
             )
             return True
 

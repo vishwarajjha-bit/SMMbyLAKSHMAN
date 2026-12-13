@@ -1866,12 +1866,24 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
 
         if data == "menu:support":
             self.states[user_id] = {"step": "user_support"}
+            sup_u = self.db.get_support_username()
             await self.api.answer_callback(cb_id)
             await self._send_or_edit(
                 chat_id,
                 msg_id,
-                premium_card(emojis, "support", "Contact Support Desk", [f"Direct Owner: @{esc_html(self.db.get_owner_username())}", "Send your issue or screenshot below and our admin will reply right inside this bot."]),
-                markup([[btn("Cancel", callback_data="menu:home", style="danger")]]),
+                premium_card(
+                    emojis,
+                    "support",
+                    "Contact Support Desk",
+                    [
+                        f"Official Support ID: <b>@{esc_html(sup_u)}</b>",
+                        "Tap the Direct DM button below OR send your message/screenshot right here in chat and our admin will reply inside this bot.",
+                    ],
+                ),
+                markup([
+                    [btn(f"Direct DM @{sup_u}", url=f"https://t.me/{sup_u}", style="success", emojis=emojis, icon_key="support")],
+                    [btn("Cancel", callback_data="menu:home", style="danger", emojis=emojis, icon_key="arrow")],
+                ]),
             )
             return
 

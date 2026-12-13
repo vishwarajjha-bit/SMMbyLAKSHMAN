@@ -1222,6 +1222,7 @@ class Database:
         defaults = {
             "super_owner_id": str(config.DEFAULT_SUPER_OWNER_ID),
             "owner_username": config.OWNER_USERNAME,
+            "support_username": config.SUPPORT_USERNAME,
             "service_stopped": "0",
             "margin_percent": str(config.DEFAULT_MARGIN_PERCENT),
             "currency_multiplier": str(config.DEFAULT_CURRENCY_MULTIPLIER),
@@ -1278,10 +1279,19 @@ class Database:
             (config.DEFAULT_SUPER_OWNER_ID, all_p, config.DEFAULT_SUPER_OWNER_ID, config.full_date_ist()),
         )
         self.conn.commit()
+        self._migrate_legacy_support_placeholder()
         self._migrate_inr_to_coins_if_needed()
         self._upgrade_legacy_emojis_if_needed()
         self.reclassify_cached_services()
         self.get_emojis()
+
+    def _migrate_legacy_support_placeholder(self) -> None:
+        """Replace old default placeholder smmvault_support with configured support username while keeping custom admin edits."""
+        default_sup = (config.SUPPORT_USERNAME or "lakshmanX").strip().lstrip("@") or "lakshmanX"
+        for k in ("owner_username", "support_username"):
+            cur_val = self.get_setting(k, "").strip().lstrip("@")
+            if not cur_val or cur_val.lower() == "smmvault_support":
+                self.set_setting(k, default_sup)
 
     def _migrate_inr_to_coins_if_needed(self) -> None:
         """One-time safe upgrade: convert legacy INR balances/orders/deposits to Coins without losing value."""
@@ -1351,8 +1361,27 @@ class Database:
     def get_super_owner_id(self) -> int:
         return self.get_int("super_owner_id", config.DEFAULT_SUPER_OWNER_ID)
 
+    def get_support_username(self) -> str:
+        val = (
+            self.get_setting("support_username", "")
+            or self.get_setting("owner_username", "")
+            or config.SUPPORT_USERNAME
+            or "lakshmanX"
+        )
+        return val.strip().lstrip("@") or "lakshmanX"
+
+    def set_support_username(self, username: str) -> str:
+        clean = username.strip()
+        if "t.me/" in clean.lower():
+            clean = clean.split("t.me/", 1)[1].strip("/").split("?")[0].split("/")[0]
+        clean = clean.lstrip("@").strip()
+        if clean:
+            self.set_setting("support_username", clean)
+            self.set_setting("owner_username", clean)
+        return self.get_support_username()
+
     def get_owner_username(self) -> str:
-        return self.get_setting("owner_username", config.OWNER_USERNAME) or config.OWNER_USERNAME
+        return self.get_support_username()
 
     def is_service_stopped(self) -> bool:
         return self.get_int("service_stopped", 0) == 1

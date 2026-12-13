@@ -3,7 +3,7 @@ import type { BotConfig, SmmService } from '../types/bot';
 export const DEFAULT_BOT_CONFIG: BotConfig = {
   botName: 'SMMVault Prime',
   botUsername: 'SMMVaultPrimeBot',
-  supportUsername: 'smmvault_support',
+  supportUsername: 'lakshmanX',
   adminTelegramId: '123456789',
   marginPercent: 35,
   currencyMultiplier: 1.0,
