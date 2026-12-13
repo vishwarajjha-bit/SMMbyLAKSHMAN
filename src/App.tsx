@@ -5,6 +5,7 @@ import {
   Download,
   Inbox,
   Menu,
+  Receipt,
   SlidersHorizontal,
   X,
   CheckCircle2,
@@ -30,8 +31,9 @@ import { TelegramSimulator } from './components/TelegramSimulator';
 import { MarginCatalogView } from './components/MarginCatalogView';
 import { AdminQueueView } from './components/AdminQueueView';
 import { PythonCodeView } from './components/PythonCodeView';
+import { ReceiptGalleryView } from './components/ReceiptGalleryView';
 
-type TabKey = 'simulator' | 'catalog' | 'queue' | 'code';
+type TabKey = 'receipts' | 'simulator' | 'catalog' | 'queue' | 'code';
 
 const STORAGE_KEY = 'smmvault_bot_studio_config_v2';
 
@@ -86,6 +88,7 @@ const INITIAL_ORDERS: SimulatedOrder[] = [
 ];
 
 const TAB_LABELS: Record<TabKey, string> = {
+  receipts: 'Receipt Designs',
   simulator: 'Live Simulator',
   catalog: 'Margin & Catalog',
   queue: 'Admin Queue',
@@ -111,7 +114,7 @@ function loadSavedConfig(): BotConfig {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<TabKey>('simulator');
+  const [activeTab, setActiveTab] = useState<TabKey>('receipts');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [config, setConfig] = useState<BotConfig>(loadSavedConfig);
   const [walletValueInr, setWalletValueInr] = useState<number>(250);
@@ -240,6 +243,7 @@ export default function App() {
     icon: React.ComponentType<{ className?: string }>;
     meta?: string;
   }> = [
+    { key: 'receipts', label: 'Receipt Designs', icon: Receipt, meta: '10 styles' },
     { key: 'simulator', label: 'Live Simulator', icon: Bot },
     {
       key: 'catalog',
@@ -399,6 +403,8 @@ export default function App() {
         )}
 
         <main className="flex-1 p-4 sm:p-6 max-w-[1280px] w-full mx-auto">
+          {activeTab === 'receipts' && <ReceiptGalleryView />}
+
           {activeTab === 'simulator' && (
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
               {/* Left: Interactive Telegram Premium Bot Preview */}

@@ -222,8 +222,18 @@ test('buildPythonBotFiles generates 15-file enterprise bundle with Dynamic Coins
   assert.match(dbPy, /def reset_all_emojis/);
   assert.match(adminPy, /Edit All Bot Emojis/);
   assert.match(adminPy, /adm:emoji_reset_one:/);
+  assert.match(adminPy, /adm:logo_preview/);
   assert.match(adminPy, /def _parse_emoji_input/);
   assert.match(adminPy, /EMOJI_LOCATIONS\.get/);
+
+  // Crimson Carbon Pro PNG/PDF receipt: no FamGateway text, top Admin Brand Logo, Customer Telegram DP & zero-tofu multi-script Unicode engine
+  assert.doesNotMatch(receiptPy, /FAMGATEWAY/i);
+  assert.match(receiptPy, /_read_ttf_cmap/);
+  assert.match(receiptPy, /_segment_unicode_runs/);
+  assert.match(receiptPy, /user_photo_bytes/);
+  assert.match(receiptPy, /_make_carbon_background/);
+  assert.match(botPy, /get_user_profile_photo_id/);
+  assert.match(botPy, /user_photo_bytes=buyer_photo_bytes/);
 
   // Reflects dynamic config values
   assert.match(configPy, /DEFAULT_MARGIN_PERCENT.*45/);

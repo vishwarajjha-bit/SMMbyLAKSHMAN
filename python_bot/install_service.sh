@@ -25,6 +25,12 @@ echo "  User   : $RUN_USER"
 echo "  Folder : $BOT_DIR"
 echo "  Python : $PY_BIN"
 
+# Ensure full multi-language Unicode Noto fonts exist for zero-tofu receipts
+if command -v apt-get >/dev/null 2>&1; then
+  sudo apt-get update -qq >/dev/null 2>&1 || true
+  sudo apt-get install -y -qq fonts-noto-core fonts-noto-extra fonts-dejavu-core >/dev/null 2>&1 || true
+fi
+
 sudo tee "/etc/systemd/system/${SERVICE_NAME}.service" >/dev/null <<EOF
 [Unit]
 Description=SMMVault Prime Telegram SMM Bot

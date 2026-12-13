@@ -892,11 +892,24 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         cn = self.db.get_coin_name()
         cpr = self.db.get_coins_per_inr()
 
+        # Pull customer's exact Telegram profile name, @username & live Telegram Profile Photo (DP)
+        buyer_uid = int(credited["user_id"])
+        buyer_rec = self.db.get_user(buyer_uid)
+        buyer_exact_name = str(buyer_rec.get("full_name") or credited.get("user_name") or "Telegram User")
+        buyer_username = str(buyer_rec.get("username") or "")
+        buyer_photo_bytes: bytes | None = None
+        try:
+            dp_fid = await self.api.get_user_profile_photo_id(buyer_uid)
+            if dp_fid:
+                buyer_photo_bytes = await self.api.download_file_bytes(dp_fid)
+        except Exception:
+            buyer_photo_bytes = None
+
         png_bytes, pdf_bytes = await asyncio.to_thread(
             generate_receipt_files,
             order_id=order_id,
-            user_id=credited["user_id"],
-            user_name=credited["user_name"],
+            user_id=buyer_uid,
+            user_name=buyer_exact_name,
             amount_inr=credited["amount"],
             utr=utr or "VERIFIED_INSTANT",
             new_balance=credited["new_balance"],
@@ -907,6 +920,8 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             coins_credited=coins_added,
             coin_name=cn,
             coins_per_inr=cpr,
+            user_username=buyer_username,
+            user_photo_bytes=buyer_photo_bytes,
         )
 
         if pay_type == "giftcard" and credited.get("gift_code"):

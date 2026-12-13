@@ -29,6 +29,7 @@ from typing import Any
 import config
 from catalog_tree import get_app_meta, ordered_app_keys
 from memory_backup import export_full_memory_json, restore_full_memory_json
+from receipt_gen import generate_receipt_files
 from smm_sync import fetch_smmvault_services
 from ui_theme import btn, build_numpad, esc_html, make_progress_bar, markup, premium_card, quote, tg_emoji
 
@@ -1380,8 +1381,63 @@ class AdminHandlersMixin:
             await self._send_or_edit(
                 chat_id,
                 msg_id,
-                premium_card(emojis, "star", "Upload Receipt Brand Logo", ["Send a square Photo now. It will be cropped into a crisp circle on every PNG/PDF payment receipt."]),
+                premium_card(emojis, "star", "Upload Receipt Brand Logo", ["Send a square Photo now. It will be placed prominently at the top-center of every Crimson Carbon Pro PNG/PDF receipt."]),
                 markup([[btn("Cancel", callback_data="adm:logo_menu", style="danger")]]),
+            )
+            return True
+
+        if action == "logo_preview" and self._can(user_id, "log_channel"):
+            await self.api.answer_callback(cb_id, "Generating live sample PNG + PDF receipt...")
+            u_rec = self.db.get_user(user_id)
+            dp_bytes: bytes | None = None
+            try:
+                dp_fid = await self.api.get_user_profile_photo_id(user_id)
+                if dp_fid:
+                    dp_bytes = await self.api.download_file_bytes(dp_fid)
+            except Exception:
+                dp_bytes = None
+            cpr = self.db.get_coins_per_inr()
+            cn = self.db.get_coin_name()
+            sample_coins = round(100.0 * cpr, 2)
+            png_b, pdf_b = await asyncio.to_thread(
+                generate_receipt_files,
+                order_id="PREVIEW_882410",
+                user_id=user_id,
+                user_name=str(u_rec.get("full_name") or "Admin Preview"),
+                amount_inr=100.0,
+                utr="428712345678",
+                new_balance=float(u_rec.get("balance", sample_coins)),
+                owner_username=self.db.get_owner_username(),
+                super_owner_id=self.db.get_super_owner_id(),
+                logo_enabled=self.db.get_int("brand_logo_enabled", 1) == 1,
+                bot_title=config.BOT_NAME,
+                coins_credited=sample_coins,
+                coin_name=cn,
+                coins_per_inr=cpr,
+                user_username=str(u_rec.get("username") or ""),
+                user_photo_bytes=dp_bytes,
+            )
+            await self.api.send_photo_bytes(
+                chat_id,
+                png_b,
+                "Sample_CrimsonCarbon_Receipt.png",
+                caption=premium_card(
+                    emojis,
+                    "check",
+                    "Live Receipt Preview (Crimson Carbon Pro)",
+                    [
+                        "Showing your active Top Brand Logo, your exact Telegram Profile Photo & Profile Name.",
+                        "Matching PDF Invoice is attached right below.",
+                    ],
+                ),
+                reply_markup=markup([[btn("Back to Brand Logo Menu", callback_data="adm:logo_menu", style="primary", emojis=emojis, icon_key="arrow")]]),
+            )
+            await self.api.send_document_bytes(
+                chat_id,
+                pdf_b,
+                "Sample_CrimsonCarbon_Invoice.pdf",
+                caption=quote("Sample Verified PDF Invoice — Crimson Carbon Pro"),
+                mime_type="application/pdf",
             )
             return True
 
@@ -2966,9 +3022,19 @@ class AdminHandlersMixin:
         emojis = self.db.get_emojis()
         on = self.db.get_int("brand_logo_enabled", 1) == 1
         exists = os.path.exists(config.BRAND_LOGO_PATH)
-        text = premium_card(emojis, "star", "Receipt Brand Logo", [f"Logo Uploaded: <b>{'YES' if exists else 'NO'}</b>", f"Show on Receipts: <b>{'ON' if on else 'OFF'}</b>"])
+        text = premium_card(
+            emojis,
+            "star",
+            "Receipt Brand Logo (Crimson Carbon Pro)",
+            [
+                f"Logo Uploaded: <b>{'YES' if exists else 'NO'}</b>",
+                f"Show at Top of Receipts: <b>{'ON' if on else 'OFF'}</b>",
+                "Also automatically displays each customer's Telegram Profile Photo & exact multi-language name.",
+            ],
+        )
         kb = markup([
-            [btn("Upload / Replace Logo", callback_data="adm:logo_upload", style="success", emojis=emojis, icon_key="star")],
+            [btn("Upload / Replace Brand Logo", callback_data="adm:logo_upload", style="success", emojis=emojis, icon_key="star")],
+            [btn("Preview Sample Receipt (PNG + PDF)", callback_data="adm:logo_preview", style="primary", emojis=emojis, icon_key="qr")],
             [btn("Disable Logo" if on else "Enable Logo", callback_data="adm:logo_toggle", style="danger" if on else "primary")],
             [btn("Back", callback_data="adm:cat:logs", style="danger")],
         ])
