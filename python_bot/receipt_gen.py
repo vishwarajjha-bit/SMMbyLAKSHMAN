@@ -55,9 +55,12 @@ def generate_receipt_files(
     super_owner_id: int,
     logo_enabled: bool = True,
     bot_title: str = config.BOT_NAME,
+    coins_credited: float = 0.0,
+    coin_name: str = config.DEFAULT_COIN_NAME,
+    coins_per_inr: float = config.DEFAULT_COINS_PER_INR,
 ) -> tuple[bytes, bytes]:
     """Generate crisp verified PNG receipt and matching PDF invoice bytes."""
-    W, H = 900, 1140
+    W, H = 900, 1180
     img = Image.new("RGB", (W, H), "#0b0f19")
     draw = ImageDraw.Draw(img)
 
@@ -81,15 +84,18 @@ def generate_receipt_files(
     f_sec = load_f(22, True)
     f_lbl = load_f(22, False)
     f_val = load_f(23, True)
-    f_big = load_f(48, True)
+    f_big = load_f(44, True)
     f_foot = load_f(17, False)
+
+    credits_val = coins_credited if coins_credited > 0 else round(amount_inr * max(0.01, coins_per_inr), 2)
+    safe_coin = _receipt_safe_text(coin_name, 14)
 
     # Outer frame & top header banner
     draw.rounded_rectangle([35, 35, W - 35, H - 35], radius=28, fill="#131b2e", outline="#2563eb", width=3)
     draw.rounded_rectangle([38, 38, W - 38, 210], radius=26, fill="#1e3a8a")
 
     draw.text((75, 68), _receipt_safe_text(f"FAMGATEWAY x {bot_title.upper()}", 30), fill="#ffffff", font=f_title)
-    draw.text((75, 118), "OFFICIAL VERIFIED UPI PAYMENT RECEIPT (PNG / PDF)", fill="#93c5fd", font=f_sub)
+    draw.text((75, 118), "OFFICIAL VERIFIED UPI CREDIT RECEIPT (PNG / PDF)", fill="#93c5fd", font=f_sub)
     draw.text((75, 152), "MSME Govt. of India Reg: UDYAM-BR-28-0050000", fill="#bfdbfe", font=f_foot)
 
     # Optional circular Brand Logo uploaded from Admin Panel
@@ -104,11 +110,12 @@ def generate_receipt_files(
         except Exception:
             pass
 
-    # Verified Emerald Amount Box
-    draw.rounded_rectangle([75, 240, W - 75, 390], radius=20, fill="#064e3b", outline="#10b981", width=2)
-    draw.text((105, 260), "PAYMENT STATUS: VERIFIED & CREDITED", fill="#34d399", font=f_sec)
-    draw.text((105, 305), f"INR {config.fmt_num(amount_inr)}/-", fill="#ffffff", font=f_big)
-    draw.text((W - 350, 318), f"Wallet: Rs.{config.fmt_num(new_balance)}", fill="#6ee7b7", font=f_sec)
+    # Verified Emerald Amount + Coins Box
+    draw.rounded_rectangle([75, 240, W - 75, 395], radius=20, fill="#064e3b", outline="#10b981", width=2)
+    draw.text((105, 258), "PAYMENT STATUS: VERIFIED & CREDITED", fill="#34d399", font=f_sec)
+    draw.text((105, 302), f"+{config.fmt_coins(credits_val, safe_coin)}", fill="#ffffff", font=f_big)
+    draw.text((W - 355, 300), f"Paid: INR {config.fmt_num(amount_inr)}/-", fill="#6ee7b7", font=f_sec)
+    draw.text((W - 355, 336), f"Wallet: {config.fmt_coins(new_balance, safe_coin)}", fill="#a7f3d0", font=f_sub)
 
     # Invoice verification QR
     qr = qrcode.QRCode(box_size=4, border=2)
@@ -123,8 +130,9 @@ def generate_receipt_files(
         ("Customer Name", _receipt_safe_text(user_name, 26)),
         ("Customer TG ID", str(user_id)),
         ("Amount Paid", f"Rs. {config.fmt_num(amount_inr)}/- (0% Fee UPI)"),
-        ("Updated Wallet", f"Rs. {config.fmt_num(new_balance)}/-"),
-        ("Payment Gateway", "FamGateway Zero-Fee P2P UPI"),
+        ("Credits Added", f"+{config.fmt_coins(credits_val, safe_coin)}"),
+        ("Exchange Rate", f"Rs. 100 = {config.fmt_coins(round(100 * coins_per_inr, 2), safe_coin)}"),
+        ("Updated Wallet", config.fmt_coins(new_balance, safe_coin)),
         ("Authorized Owner", _receipt_safe_text(f"@{owner_username} ({super_owner_id})", 34)),
     ]
 
@@ -132,7 +140,7 @@ def generate_receipt_files(
     for label, val in rows:
         draw.text((80, y), label, fill="#94a3b8", font=f_lbl)
         draw.text((390, y), f":  {val}", fill="#f8fafc", font=f_val)
-        y += 50
+        y += 48
         draw.line([(80, y - 10), (W - 80, y - 10)], fill="#1e293b", width=1)
 
     img.paste(qr_img, (W - 225, H - 205))

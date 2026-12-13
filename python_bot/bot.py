@@ -1,11 +1,14 @@
 """Main Enterprise Telegram SMM Reseller Bot runner for SMMVault Prime.
 
 Features:
+- Dynamic Coins/Credits Economy (Default: ₹100 = 13,000 Coins, Admin-editable rate, packs & currency label)
+- Live Margin + Live Credit Rate Dynamic Order Pricing (auto-adjusts instantly when Admin edits rate or margin)
 - App-First 3-Level Service Browser (Telegram / Instagram / YouTube / Facebook / TikTok / WhatsApp / X / Snapchat -> Sub-Services -> Packages)
 - Strictly Read-Only SMMVault catalog sync (action=services ONLY — ZERO automated order execution)
 - FamGateway Zero-Fee Automated UPI with Local PNG QR, Live Animated Payment Detection Progress Bar & Official PNG + A4 PDF Verified Receipts
+- Bot DM /update Self-Updater (git pull + pip install + syntax check + safe anti-loop restart via os.execv)
 - Full Action Log Channel, Dedicated Auto-Backup Channel, Full Memory Export/Revive (.json)
-- Split-Power Admin Control Room, Force-Subscribe Gate, Promo Codes, Referral + VIP Progress & Support Tickets
+- Split-Power Admin Control Room, Force-Subscribe Gate, Promo Codes, Coins Referral + VIP Progress & Support Tickets
 - Telegram Bot API 9.4 Colored Buttons + 3D Animated Custom Emojis + Premium HTML Quoted Replies
 """
 
@@ -13,7 +16,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
+import sys
+from pathlib import Path
 from typing import Any
 
 import config
@@ -23,7 +29,7 @@ from database import Database
 from memory_backup import export_full_memory_json
 from payment import FamPaymentClient
 from receipt_gen import generate_receipt_files
-from smm_sync import calculate_order_pricing, calculate_selling_rate, fetch_smmvault_services
+from smm_sync import calculate_order_pricing_coins, calculate_selling_rate_coins, fetch_smmvault_services
 from telegram_api import TelegramAPI
 from ui_theme import btn, build_numpad, esc_html, make_progress_bar, markup, premium_card, quote, tg_emoji
 
@@ -44,6 +50,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         self.payments = FamPaymentClient(config.FAMGATEWAY_API_KEY)
         self.states: dict[int, dict[str, Any]] = {}
         self.poll_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._last_offset: int = self.db.get_int("last_update_id", 0)
 
     async def _send_or_edit(
         self,
@@ -122,25 +129,37 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             "crown",
             f"Join Required Channels ({len(missing)})",
             [
-                "To unlock wholesale SMM pricing & instant UPI wallet deposits, please join our official channels below.",
+                f"To unlock wholesale SMM pricing & instant UPI {esc_html(self.db.get_coin_name())} deposits, please join our official channels below.",
                 "After joining, tap <b>Verify Membership</b>.",
             ],
         )
         await self._send_or_edit(chat_id, message_id, text, markup(rows))
 
-    def _user_service_rate(self, user: dict[str, Any], svc: dict[str, Any]) -> tuple[float, float, dict[str, Any]]:
+    def _user_service_rate(self, user: dict[str, Any], svc: dict[str, Any]) -> tuple[float, float, float, dict[str, Any]]:
+        """Return (rate_coins_per_1k, rate_inr_per_1k, effective_margin, discount_info) at current live rate & margin."""
         margin = self.db.get_effective_margin(svc.get("app_key"))
         mult = self.db.get_currency_multiplier()
         disc = self.db.get_user_discount_info(user)
-        rate = calculate_selling_rate(float(svc["provider_rate"]), margin, mult, disc["discount_pct"])
-        return rate, margin, disc
+        cpr = self.db.get_coins_per_inr()
+        rate_inr, rate_coins = calculate_selling_rate_coins(
+            float(svc["provider_rate"]), margin, mult, disc["discount_pct"], cpr
+        )
+        return rate_coins, rate_inr, margin, disc
 
     async def _post_verification_rewards(self, chat_id: int, user_id: int) -> None:
         emojis = self.db.get_emojis()
         verified_now, w_bonus = self.db.mark_user_verified_and_welcome(user_id)
         if verified_now and w_bonus > 0:
             try:
-                await self.api.send_message(chat_id, premium_card(emojis, "gift", "Welcome Bonus Credited!", [f"You received <b>₹{w_bonus:.2f}</b> free starter wallet credit!"]))
+                await self.api.send_message(
+                    chat_id,
+                    premium_card(
+                        emojis,
+                        "gift",
+                        "Welcome Bonus Credited!",
+                        [f"You received <b>+{self.db.fmt_coins(w_bonus)}</b> free starter wallet credit!"],
+                    ),
+                )
             except Exception:
                 pass
         ref_info = self.db.grant_referral_if_eligible(user_id)
@@ -149,8 +168,8 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             vip_goal = int(ref_info.get("vip_target", self.db.get_int("vip_ref_target", 10)))
             bar, pct = make_progress_bar(ref_info["referrals"], vip_goal)
             lines = [
-                f"Bonus Earned: <b>+₹{config.fmt_num(ref_info['bonus'])}</b>",
-                f"Updated Wallet: <b>₹{ref_info['new_balance']:.2f}</b>",
+                f"Bonus Earned: <b>+{self.db.fmt_coins(ref_info['bonus'])}</b>",
+                f"Updated Wallet: <b>{self.db.fmt_coins(ref_info['new_balance'])}</b>",
                 f"VIP Progress: <code>{bar}</code> <b>{pct}%</b> ({ref_info['referrals']}/{vip_goal})",
             ]
             if ref_info.get("just_unlocked_vip") and float(ref_info.get("vip_discount_pct", 0.0)) > 0:
@@ -175,10 +194,13 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         disc = self.db.get_user_discount_info(user)
         svc_count = self.db.count_services()
         wait_txt = self.db.get_waiting_period()
+        cn = self.db.get_coin_name()
+        coins_100 = self.db.inr_to_coins(100)
 
         lines = [
             f"Welcome, <b>{esc_html(user['full_name'])}</b>!",
-            f"{tg_emoji(emojis, 'wallet')} Wallet Balance: <b>₹{user['balance']:.2f}</b>",
+            f"{tg_emoji(emojis, 'wallet')} Wallet Balance: <b>{self.db.fmt_coins(user['balance'])}</b>",
+            f"{tg_emoji(emojis, 'star')} Live Rate: <b>₹100 = {self.db.fmt_coins(coins_100)}</b>",
             f"{tg_emoji(emojis, 'cart')} Live Services: <b>{svc_count}</b> across all social apps",
             f"{tg_emoji(emojis, 'clock')} Fulfillment Window: <b>{esc_html(wait_txt)}</b>",
             f"{tg_emoji(emojis, 'bolt')} Zero-Fee UPI + Instant PNG/PDF Invoice",
@@ -191,7 +213,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             "crown",
             f"{config.BOT_NAME} — Premium SMM Panel",
             lines,
-            footer="Tap Order Services to pick your Social App, or Best Sellers for instant top packages.",
+            footer=f"Tap Order Services to pick your Social App, or Add {cn} (UPI) to top up your wallet.",
         )
 
         rows: list[list[dict[str, Any]]] = [
@@ -200,7 +222,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                 btn("Best Sellers", callback_data="menu:bestsellers", style="success", emojis=emojis, icon_key="fire"),
             ],
             [
-                btn("Add Funds (UPI)", callback_data="menu:deposit", style="success", emojis=emojis, icon_key="wallet"),
+                btn(f"Add {cn} (UPI)", callback_data="menu:deposit", style="success", emojis=emojis, icon_key="wallet"),
                 btn("My Orders", callback_data="menu:orders", style="primary", emojis=emojis, icon_key="clock"),
             ],
             [
@@ -241,6 +263,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         emojis = self.db.get_emojis()
         user = self.db.get_user(user_id)
         disc = self.db.get_user_discount_info(user)
+        cn = self.db.get_coin_name()
         items = self.db.list_best_seller_services(8)
         if not items:
             await self._send_or_edit(
@@ -256,12 +279,12 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             lines.append(f"{tg_emoji(emojis, 'crown')} <b>VIP Pricing Active:</b> -{disc['discount_pct']:g}% OFF applied below!")
         rows: list[list[dict[str, Any]]] = []
         for svc in items:
-            rate, _, _ = self._user_service_rate(user, svc)
+            rate_coins, _, _, _ = self._user_service_rate(user, svc)
             refill_txt = " | Refill" if svc["refill"] else ""
-            lines.append(f"• <b>#{svc['service_id']}</b> — ₹{rate:.2f}/1K{refill_txt}\n  {esc_html(svc['name'][:54])}")
+            lines.append(f"• <b>#{svc['service_id']}</b> — {config.fmt_coins(rate_coins)} {esc_html(cn)}/1K{refill_txt}\n  {esc_html(svc['name'][:54])}")
             rows.append([
                 btn(
-                    f"#{svc['service_id']} • ₹{rate:.2f}/1K — {svc['name'][:26]}",
+                    f"#{svc['service_id']} • {config.fmt_coins(rate_coins)} {cn}/1K — {svc['name'][:22]}",
                     callback_data=f"svc:{svc['service_id']}:{svc['app_key']}:{svc['sub_key']}",
                     style="success",
                     emojis=emojis,
@@ -280,7 +303,9 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         emojis = self.db.get_emojis()
         user = self.db.get_user(user_id)
         disc = self.db.get_user_discount_info(user)
-        ref_bonus = self.db.get_float("ref_bonus", 0.5)
+        cn = self.db.get_coin_name()
+        coins_100 = self.db.inr_to_coins(100)
+        ref_bonus = self.db.get_float("ref_bonus", config.DEFAULT_REFERRAL_COINS)
         wait_txt = self.db.get_waiting_period()
         owner_u = self.db.get_owner_username()
 
@@ -288,12 +313,13 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             text = premium_card(
                 emojis,
                 "wallet",
-                "Guide: Instant Zero-Fee UPI Deposit",
+                f"Guide: Buy {cn} via Zero-Fee UPI",
                 [
-                    f"{tg_emoji(emojis, 'bolt')} <b>Step 1:</b> Tap <b>Add Funds (UPI)</b> and select a quick pack or custom amount (Min ₹{config.MIN_DEPOSIT_INR:g}).",
+                    f"{tg_emoji(emojis, 'star')} <b>Live Exchange Rate:</b> <b>₹100 = {self.db.fmt_coins(coins_100)}</b> (calculated automatically on every pack).",
+                    f"{tg_emoji(emojis, 'bolt')} <b>Step 1:</b> Tap <b>Add {esc_html(cn)} (UPI)</b> and pick any pack from the list or enter a custom ₹ amount (Min ₹{config.MIN_DEPOSIT_INR:g}).",
                     f"{tg_emoji(emojis, 'fire')} <b>Step 2:</b> Scan the crisp QR in GPay, PhonePe, Paytm, or BHIM — or tap the green Checkout button.",
                     f"{tg_emoji(emojis, 'clock')} <b>Step 3:</b> Watch the live animated progress bar detect your settlement automatically (0% gateway fee).",
-                    f"{tg_emoji(emojis, 'check')} <b>Step 4:</b> Wallet credits instantly along with your official <b>PNG Receipt + A4 PDF Invoice</b>.",
+                    f"{tg_emoji(emojis, 'check')} <b>Step 4:</b> {esc_html(cn)} credit instantly along with your official <b>PNG Receipt + A4 PDF Invoice</b>.",
                 ],
                 footer="Need help with a pending UTR? Tap Contact Support and share your Order ID.",
             )
@@ -305,7 +331,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                 [
                     f"{tg_emoji(emojis, 'star')} <b>Step 1:</b> Open <b>Order Services</b> (or <b>Best Sellers</b>) and pick your Social App -> Sub-Service -> Package.",
                     f"{tg_emoji(emojis, 'bolt')} <b>Step 2:</b> Send the exact public post/channel/profile link or <code>@username</code> (keep account Public!).",
-                    f"{tg_emoji(emojis, 'chart')} <b>Step 3:</b> Enter Quantity within the Min–Max limits and tap <b>Confirm & Pay</b>.",
+                    f"{tg_emoji(emojis, 'chart')} <b>Step 3:</b> Enter Quantity within the Min–Max limits — total {esc_html(cn)} is computed live from our current rate & margin.",
                     f"{tg_emoji(emojis, 'clock')} <b>Fulfillment:</b> Orders are fulfilled within <b>{esc_html(wait_txt)}</b> with live status alerts.",
                     f"{tg_emoji(emojis, 'fire')} <b>1-Tap Re-Order:</b> Inside <b>My Orders</b>, tap <b>Re-Order</b> on any past order to repeat it in 2 seconds!",
                 ],
@@ -322,12 +348,12 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                 "crown",
                 "Guide: Refer & Earn + VIP Auto-Discounts",
                 [
-                    f"{tg_emoji(emojis, 'gift')} <b>Per-Referral Cash:</b> Earn <b>₹{config.fmt_num(ref_bonus)}</b> wallet credit for every verified friend who joins via your invite link.",
+                    f"{tg_emoji(emojis, 'gift')} <b>Per-Referral Reward:</b> Earn <b>+{self.db.fmt_coins(ref_bonus)}</b> for every verified friend who joins via your invite link.",
                     f"{tg_emoji(emojis, 'crown')} <b>VIP Referral Tier:</b> Hit <b>{disc['ref_target']} Referrals</b> to automatically unlock <b>-{disc['ref_disc']:g}% OFF</b> on EVERY order!",
                     f"{tg_emoji(emojis, 'wallet')} <b>Reseller Deposit Tier:</b> Reach <b>₹{config.fmt_num(disc['dep_target'])}</b> total UPI deposits to unlock <b>-{disc['dep_disc']:g}% OFF</b> forever!",
                     f"{tg_emoji(emojis, 'check')} <b>Your Current Tier:</b> <b>{esc_html(disc['tier_label'])}</b> ({tier_status_txt})",
                 ],
-                footer="Discounts apply automatically on every catalog price & checkout!",
+                footer=f"Discounts apply automatically on every {cn} catalog price & checkout!",
             )
         elif section == "refill":
             text = premium_card(
@@ -337,7 +363,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                 [
                     f"{tg_emoji(emojis, 'bolt')} <b>1-Tap Refill:</b> If a completed package has <b>Refill Support: Yes</b> and drops occur, open <b>My Orders</b> and tap <b>Refill #Order</b>.",
                     f"{tg_emoji(emojis, 'clock')} <b>Instant Team Alert:</b> Our fulfillment team receives your exact Service ID & Link and initiates refill promptly.",
-                    f"{tg_emoji(emojis, 'wallet')} <b>Instant Wallet Refund:</b> If any order cannot be fulfilled (private/invalid link), 100% of the paid amount is refunded right back to your bot wallet.",
+                    f"{tg_emoji(emojis, 'wallet')} <b>Instant {esc_html(cn)} Refund:</b> If any order cannot be fulfilled (private/invalid link), 100% of the deducted {esc_html(cn)} are refunded right back to your wallet.",
                     f"{tg_emoji(emojis, 'support')} <b>Direct Escalation:</b> Reach @{esc_html(owner_u)} anytime via Contact Support.",
                 ],
                 footer="Note: Changing username or making account private voids refill guarantee.",
@@ -349,8 +375,9 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                 f"{config.BOT_NAME} — Help & Quick Guide",
                 [
                     f"{tg_emoji(emojis, 'crown')} Welcome to the official <b>{esc_html(config.BOT_NAME)}</b> knowledge center!",
-                    f"{tg_emoji(emojis, 'bolt')} <b>Fast Setup:</b> Add Funds (0% UPI fee) -> Pick App & Package -> Paste Link -> Relax.",
-                    f"{tg_emoji(emojis, 'gift')} <b>Earn Free Balance:</b> Get <b>₹{config.fmt_num(ref_bonus)}/ref</b> + unlock up to <b>-{max(disc['ref_disc'], disc['dep_disc']):g}% OFF</b> VIP discounts.",
+                    f"{tg_emoji(emojis, 'wallet')} <b>Live Rate:</b> <b>₹100 = {self.db.fmt_coins(coins_100)}</b> (0% UPI gateway fee).",
+                    f"{tg_emoji(emojis, 'bolt')} <b>Fast Setup:</b> Buy {esc_html(cn)} -> Pick App & Package -> Paste Link -> Relax.",
+                    f"{tg_emoji(emojis, 'gift')} <b>Earn Free {esc_html(cn)}:</b> Get <b>+{self.db.fmt_coins(ref_bonus)}/ref</b> + unlock up to <b>-{max(disc['ref_disc'], disc['dep_disc']):g}% OFF</b> VIP discounts.",
                     f"{tg_emoji(emojis, 'support')} <b>Official Desk:</b> @{esc_html(owner_u)}",
                 ],
                 footer="Tap any guide topic below for detailed step-by-step instructions:",
@@ -358,7 +385,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
 
         rows: list[list[dict[str, Any]]] = [
             [
-                btn("How to Add Funds (UPI)", callback_data="help:upi", style="success" if section == "upi" else "primary", emojis=emojis, icon_key="wallet"),
+                btn(f"Buy {cn} (UPI)", callback_data="help:upi", style="success" if section == "upi" else "primary", emojis=emojis, icon_key="wallet"),
                 btn("How to Order", callback_data="help:order", style="success" if section == "order" else "primary", emojis=emojis, icon_key="cart"),
             ],
             [
@@ -377,11 +404,12 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         emojis = self.db.get_emojis()
         u = self.db.get_user(user_id)
         disc = self.db.get_user_discount_info(u)
+        cn = self.db.get_coin_name()
         ref_bar, ref_pct = make_progress_bar(int(u["referrals"]), disc["ref_target"])
         dep_bar, dep_pct = make_progress_bar(int(u["total_paid_inr"]), max(1, int(disc["dep_target"])))
         bot_uname = await self.api.get_bot_username()
         ref_link = f"https://t.me/{bot_uname}?start=ref_{user_id}" if bot_uname else f"/start ref_{user_id}"
-        ref_bonus = self.db.get_float("ref_bonus", 0.5)
+        ref_bonus = self.db.get_float("ref_bonus", config.DEFAULT_REFERRAL_COINS)
         disc_badge = f" (-{disc['discount_pct']:g}% OFF Active)" if disc["discount_pct"] > 0 else ""
 
         text = premium_card(
@@ -391,16 +419,16 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             [
                 f"Name: <b>{esc_html(u['full_name'])}</b> (<code>{user_id}</code>)",
                 f"Active Tier: <b>{esc_html(disc['tier_label'])}{disc_badge}</b>",
-                f"Wallet Balance: <b>₹{u['balance']:.2f}</b>",
-                f"Total Deposited: <b>₹{u['total_paid_inr']:.2f}</b> | Spent: <b>₹{u['total_spent']:.2f}</b>",
+                f"Wallet Balance: <b>{self.db.fmt_coins(u['balance'])}</b>",
+                f"Total Deposited: <b>₹{u['total_paid_inr']:.2f}</b> | Spent: <b>{self.db.fmt_coins(u['total_spent'])}</b>",
                 f"Total Orders: <b>{u['orders_count']}</b>",
                 f"VIP Ref Tier (-{disc['ref_disc']:g}%): <code>{ref_bar}</code> <b>{ref_pct}%</b> ({u['referrals']}/{disc['ref_target']})",
                 f"Reseller Tier (-{disc['dep_disc']:g}%): <code>{dep_bar}</code> <b>{dep_pct}%</b> (₹{u['total_paid_inr']:.0f}/₹{config.fmt_num(disc['dep_target'])})",
-                f"Invite Link (Earn ₹{config.fmt_num(ref_bonus)}/ref):\n<code>{ref_link}</code>",
+                f"Invite Link (Earn +{self.db.fmt_coins(ref_bonus)}/ref):\n<code>{ref_link}</code>",
             ],
         )
         kb = markup([
-            [btn("Add Funds (UPI)", callback_data="menu:deposit", style="success", emojis=emojis, icon_key="wallet")],
+            [btn(f"Add {cn} (UPI)", callback_data="menu:deposit", style="success", emojis=emojis, icon_key="wallet")],
             [btn("VIP & Referral Guide", callback_data="help:vip", style="primary", emojis=emojis, icon_key="crown")],
             [btn("Main Menu", callback_data="menu:home", style="danger", emojis=emojis, icon_key="crown")],
         ])
@@ -474,6 +502,8 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         disc = self.db.get_user_discount_info(user)
         margin = self.db.get_effective_margin(app_key)
         mult = self.db.get_currency_multiplier()
+        cpr = self.db.get_coins_per_inr()
+        cn = self.db.get_coin_name()
         app_label, app_icon = get_app_meta(app_key)
         sub_label = get_subservice_label(app_key, sub_key)
         items = self.db.list_services_by_app_sub(app_key, sub_key)
@@ -487,12 +517,12 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             lines.append(f"{tg_emoji(emojis, 'crown')} <b>{esc_html(disc['tier_label'])}:</b> -{disc['discount_pct']:g}% OFF applied!")
         rows: list[list[dict[str, Any]]] = []
         for svc in chunk:
-            rate = calculate_selling_rate(float(svc["provider_rate"]), margin, mult, disc["discount_pct"])
+            _, rate_coins = calculate_selling_rate_coins(float(svc["provider_rate"]), margin, mult, disc["discount_pct"], cpr)
             refill_txt = " | Refill" if svc["refill"] else ""
-            lines.append(f"• <b>#{svc['service_id']}</b> — ₹{rate:.2f}/1K{refill_txt}\n  {esc_html(svc['name'][:58])}")
+            lines.append(f"• <b>#{svc['service_id']}</b> — {config.fmt_coins(rate_coins)} {esc_html(cn)}/1K{refill_txt}\n  {esc_html(svc['name'][:58])}")
             rows.append([
                 btn(
-                    f"#{svc['service_id']} • ₹{rate:.2f}/1K — {svc['name'][:26]}",
+                    f"#{svc['service_id']} • {config.fmt_coins(rate_coins)} {cn}/1K — {svc['name'][:22]}",
                     callback_data=f"svc:{svc['service_id']}:{app_key}:{sub_key}",
                     style="primary",
                     emojis=emojis,
@@ -529,17 +559,17 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             await self.show_apps_menu(chat_id, message_id)
             return
         user = self.db.get_user(user_id)
-        rate, _, disc = self._user_service_rate(user, svc)
+        rate_coins, _, _, disc = self._user_service_rate(user, svc)
         bal = user["balance"]
         wait_txt = self.db.get_waiting_period()
         lines = [
             f"Package: <b>{esc_html(svc['name'])}</b>",
             f"Category: <code>{esc_html(svc['category'])}</code>",
-            f"Rate: <b>₹{rate:.2f} / 1,000</b>",
+            f"Rate: <b>{self.db.fmt_coins(rate_coins)} / 1,000</b>",
             f"Min / Max: <b>{svc['min_qty']:,}</b> – <b>{svc['max_qty']:,}</b>",
             f"Refill Support: <b>{'Yes' if svc['refill'] else 'No'}</b>",
             f"Estimated Wait: <b>{esc_html(wait_txt)}</b>",
-            f"Your Wallet: <b>₹{bal:.2f}</b>",
+            f"Your Wallet: <b>{self.db.fmt_coins(bal)}</b>",
         ]
         if disc["discount_pct"] > 0:
             lines.insert(3, f"VIP Discount: <b>-{disc['discount_pct']:g}% OFF ({esc_html(disc['tier_label'])})</b>")
@@ -553,31 +583,36 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         ])
         await self._send_or_edit(chat_id, message_id, text, kb)
 
-    # ==================== ENTERPRISE FAMGATEWAY UPI + PROGRESS BAR + PNG/PDF RECEIPT ====================
+    # ==================== ENTERPRISE FAMGATEWAY UPI + COINS PACK LIST + PNG/PDF RECEIPT ====================
     async def show_deposit_menu(self, chat_id: int, user_id: int, message_id: int | None = None) -> None:
         emojis = self.db.get_emojis()
         bal = self.db.get_user(user_id)["balance"]
+        cn = self.db.get_coin_name()
+        packs = self.db.get_deposit_packs()
+        coins_100 = self.db.inr_to_coins(100)
+
         rows: list[list[dict[str, Any]]] = []
-        packs = config.QUICK_DEPOSIT_AMOUNTS
-        for i in range(0, len(packs), 2):
-            row = [btn(f"Pay ₹{packs[i]}", callback_data=f"dep:amt:{packs[i]}", style="success", emojis=emojis, icon_key="wallet")]
-            if i + 1 < len(packs):
-                row.append(btn(f"Pay ₹{packs[i+1]}", callback_data=f"dep:amt:{packs[i+1]}", style="success", emojis=emojis, icon_key="wallet"))
-            rows.append(row)
-        rows.append([btn("Custom Amount (Numpad)", callback_data="dep:custom", style="primary", emojis=emojis, icon_key="bolt")])
+        pack_lines: list[str] = [
+            f"Current Balance: <b>{self.db.fmt_coins(bal)}</b>",
+            f"Live Exchange Rate: <b>₹100 = {self.db.fmt_coins(coins_100)}</b>",
+            f"Minimum Deposit: <b>₹{config.MIN_DEPOSIT_INR:g}</b> (0% UPI Fee)",
+            "Choose a pack below for instant credit + official PNG & PDF invoice:",
+        ]
+        for amt in packs:
+            pack_coins = self.db.inr_to_coins(amt)
+            rows.append([
+                btn(
+                    f"₹{config.fmt_num(amt)}  ->  {config.fmt_coins(pack_coins)} {cn}",
+                    callback_data=f"dep:amt:{config.fmt_num(amt)}",
+                    style="success",
+                    emojis=emojis,
+                    icon_key="wallet",
+                )
+            ])
+        rows.append([btn("Custom ₹ Amount (Numpad)", callback_data="dep:custom", style="primary", emojis=emojis, icon_key="bolt")])
         rows.append([btn("Main Menu", callback_data="menu:home", style="danger", emojis=emojis, icon_key="crown")])
 
-        text = premium_card(
-            emojis,
-            "wallet",
-            "Instant Zero-Fee UPI Deposit",
-            [
-                f"Current Balance: <b>₹{bal:.2f}</b>",
-                f"Minimum Deposit: <b>₹{config.MIN_DEPOSIT_INR:g}</b>",
-                "• Automatic QR + Live Payment Progress Bar",
-                "• Instant Wallet Credit + Official PNG & PDF Invoice",
-            ],
-        )
+        text = premium_card(emojis, "wallet", f"Buy {cn} — Instant Zero-Fee UPI", pack_lines)
         await self._send_or_edit(chat_id, message_id, text, markup(rows))
 
     async def start_upi_payment(self, chat_id: int, user_id: int, amount: float, message_id: int | None = None) -> None:
@@ -587,6 +622,8 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             return
 
         user = self.db.get_user(user_id)
+        coins_expected = self.db.inr_to_coins(amount)
+        cn = self.db.get_coin_name()
         try:
             order = await self.payments.create_upi_order(amount, user["full_name"] or f"User_{user_id}")
         except Exception as exc:
@@ -602,9 +639,10 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             "wallet",
             f"Scan & Pay ₹{config.fmt_num(amount)}/- (0% Fee)",
             [
+                f"You Receive: <b>+{self.db.fmt_coins(coins_expected)}</b>",
                 f"Order ID: <code>{order_id}</code>",
                 "Scan this QR in GPay, PhonePe, Paytm or BHIM, OR tap the green button below.",
-                "Do not close — wallet credits automatically the second bank settles!",
+                f"Do not close — {esc_html(cn)} credit automatically the second bank settles!",
             ],
         )
         # Telegram inline buttons require HTTPS URLs (never upi://)
@@ -622,14 +660,32 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             "Live Payment Detection Active",
             [
                 "<code>▰▱▱▱▱▱▱▱▱▱</code> <b>Scanning UPI Gateway...</b>",
-                f"Order: <code>{order_id}</code> | Time Left: <b>10m 00s</b>",
+                f"Order: <code>{order_id}</code> | Credit: <b>+{self.db.fmt_coins(coins_expected)}</b>",
+                "Time Left: <b>10m 00s</b>",
             ],
         )
         prog_msg = await self.api.send_message(chat_id, prog_txt)
         status_msg_id = int(prog_msg.get("message_id", 0))
 
-        self.db.create_deposit(order_id, user_id, amount, chat_id=chat_id, qr_msg_id=qr_msg_id, status_msg_id=status_msg_id)
-        await self.send_log("#PAYMENT_QR_CREATED", "wallet", user, [("Order ID", order_id), ("Amount", f"₹{amount:.2f}")])
+        self.db.create_deposit(
+            order_id,
+            user_id,
+            amount,
+            chat_id=chat_id,
+            qr_msg_id=qr_msg_id,
+            status_msg_id=status_msg_id,
+            coins_credited=coins_expected,
+        )
+        await self.send_log(
+            "#PAYMENT_QR_CREATED",
+            "wallet",
+            user,
+            [
+                ("Order ID", order_id),
+                ("Amount (INR)", f"₹{amount:.2f}"),
+                ("Coins Locked", self.db.fmt_coins(coins_expected)),
+            ],
+        )
 
         async def _on_progress(rem_s: int, _pos: int, anim_bar: str, stage_txt: str) -> None:
             mm, ss = divmod(rem_s, 60)
@@ -685,6 +741,10 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         if credited["status_msg_id"]:
             await self.api.delete_message(chat_id, credited["status_msg_id"])
 
+        coins_added = float(credited.get("coins_credited") or self.db.inr_to_coins(credited["amount"]))
+        cn = self.db.get_coin_name()
+        cpr = self.db.get_coins_per_inr()
+
         png_bytes, pdf_bytes = await asyncio.to_thread(
             generate_receipt_files,
             order_id=order_id,
@@ -697,15 +757,19 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             super_owner_id=self.db.get_super_owner_id(),
             logo_enabled=self.db.get_int("brand_logo_enabled", 1) == 1,
             bot_title=config.BOT_NAME,
+            coins_credited=coins_added,
+            coin_name=cn,
+            coins_per_inr=cpr,
         )
 
         caption = premium_card(
             emojis,
             "check",
-            "Payment Verified & Wallet Credited!",
+            "Payment Verified & Credited!",
             [
-                f"Amount Added: <b>₹{credited['amount']:.2f}</b>",
-                f"Updated Wallet: <b>₹{credited['new_balance']:.2f}</b>",
+                f"Credits Added: <b>+{self.db.fmt_coins(coins_added)}</b>",
+                f"Amount Paid: <b>₹{credited['amount']:.2f}</b>",
+                f"Updated Wallet: <b>{self.db.fmt_coins(credited['new_balance'])}</b>",
                 f"Bank UTR: <code>{esc_html(utr or 'VERIFIED')}</code>",
                 f"Order ID: <code>{order_id}</code>",
             ],
@@ -730,13 +794,205 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             [
                 ("Order ID", order_id),
                 ("Amount Paid", f"₹{credited['amount']:.2f}"),
+                ("Credits Added", f"+{self.db.fmt_coins(coins_added)}"),
                 ("UTR", utr or "VERIFIED"),
                 ("Sender", sender_name or "UPI User"),
-                ("New Balance", f"₹{credited['new_balance']:.2f}"),
+                ("New Balance", self.db.fmt_coins(credited["new_balance"])),
             ],
             photo_bytes=png_bytes,
             photo_name=f"LogReceipt_{order_id}.png",
         )
+
+    # ==================== BOT DM /update GITHUB SELF-UPDATER ====================
+    def _find_git_repo(self) -> Path | None:
+        here = Path(__file__).resolve().parent
+        for cand in (here, here.parent, here.parent.parent):
+            if (cand / ".git").exists():
+                return cand
+        return None
+
+    async def _run_shell(self, args: list[str], cwd: Path, timeout: int = 120) -> tuple[int, str, str]:
+        proc = await asyncio.create_subprocess_exec(
+            *args,
+            cwd=str(cwd),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except asyncio.TimeoutError:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            return 124, "", f"Command timed out after {timeout}s"
+        return int(proc.returncode or 0), out_b.decode("utf-8", errors="replace").strip(), err_b.decode("utf-8", errors="replace").strip()
+
+    async def run_self_update(
+        self,
+        chat_id: int,
+        user_id: int,
+        msg_id: int | None = None,
+        force: bool = False,
+    ) -> None:
+        emojis = self.db.get_emojis()
+        if not self.db.is_super_owner(user_id):
+            await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "alert", "Super Owner Only", ["Only the Super Owner can run <code>/update</code>."]))
+            return
+
+        repo = self._find_git_repo()
+        if not repo:
+            await self._send_or_edit(
+                chat_id,
+                msg_id,
+                premium_card(
+                    emojis,
+                    "cross",
+                    "Git Repository Not Found",
+                    ["No <code>.git</code> directory was found in this bot folder or its parent directory."],
+                ),
+            )
+            return
+
+        status_res = await self._send_or_edit(
+            chat_id,
+            msg_id,
+            premium_card(
+                emojis,
+                "bolt",
+                "Pulling Latest Code from GitHub...",
+                [
+                    f"Repository: <code>{esc_html(str(repo))}</code>",
+                    "Running <code>git pull</code> and verifying syntax...",
+                ],
+            ),
+        )
+        live_msg_id = msg_id or int((status_res or {}).get("message_id") or 0)
+
+        rc_before, before_sha, _ = await self._run_shell(["git", "rev-parse", "--short", "HEAD"], repo)
+        if force:
+            await self._run_shell(["git", "fetch", "--all", "--prune"], repo)
+            rc_pull, out_pull, err_pull = await self._run_shell(["git", "pull", "--ff-only"], repo)
+            if rc_pull != 0:
+                rc_pull, out_pull, err_pull = await self._run_shell(["git", "reset", "--hard", "@{u}"], repo)
+        else:
+            rc_pull, out_pull, err_pull = await self._run_shell(["git", "pull", "--ff-only"], repo)
+
+        if rc_pull != 0:
+            detail = (err_pull or out_pull or "Unknown git error")[-400:]
+            await self._send_or_edit(
+                chat_id,
+                live_msg_id or None,
+                premium_card(
+                    emojis,
+                    "cross",
+                    "Git Pull Failed",
+                    [
+                        f"<code>{esc_html(detail)}</code>",
+                        "Tip: Send <code>/update force</code> if local tracked files were edited on VPS.",
+                    ],
+                ),
+                markup([[btn("Admin Home", callback_data="adm:home", style="primary")]]),
+            )
+            return
+
+        _, after_sha, _ = await self._run_shell(["git", "rev-parse", "--short", "HEAD"], repo)
+        _, commit_msg, _ = await self._run_shell(["git", "log", "-1", "--pretty=format:%s"], repo)
+
+        already_latest = ("Already up to date" in out_pull or (rc_before == 0 and before_sha == after_sha)) and not force
+        if already_latest:
+            await self._send_or_edit(
+                chat_id,
+                live_msg_id or None,
+                premium_card(
+                    emojis,
+                    "check",
+                    "Bot Already Up To Date!",
+                    [
+                        f"Current Commit: <code>{esc_html(after_sha)}</code>",
+                        f"Latest Change: <b>{esc_html(commit_msg[:120])}</b>",
+                        "No new GitHub commits found. Send <code>/update force</code> to restart anyway.",
+                    ],
+                ),
+                markup([[btn("Admin Home", callback_data="adm:home", style="primary"), btn("Main Menu", callback_data="menu:home", style="danger")]]),
+            )
+            return
+
+        # Install any updated Python packages if requirements.txt exists
+        bot_dir = Path(__file__).resolve().parent
+        req_file = bot_dir / "requirements.txt"
+        pip_note = "Dependencies unchanged"
+        if req_file.exists():
+            rc_pip, _, err_pip = await self._run_shell([sys.executable, "-m", "pip", "install", "-q", "-r", str(req_file)], repo, timeout=180)
+            pip_note = "Dependencies synced" if rc_pip == 0 else f"pip warning: {err_pip[-120:]}"
+
+        # Safety syntax verification BEFORE restarting so broken code never takes the bot offline
+        py_files = [str(p) for p in sorted(bot_dir.glob("*.py"))]
+        if py_files:
+            rc_chk, _, err_chk = await self._run_shell([sys.executable, "-m", "py_compile", *py_files], bot_dir, timeout=45)
+            if rc_chk != 0:
+                await self._send_or_edit(
+                    chat_id,
+                    live_msg_id or None,
+                    premium_card(
+                        emojis,
+                        "alert",
+                        "Syntax Check Failed — Restart Aborted!",
+                        [
+                            f"<code>{esc_html((err_chk or 'Compile error')[-400:])}</code>",
+                            "Bot stayed online to protect uptime. Fix syntax & run <code>/update</code> again.",
+                        ],
+                    ),
+                )
+                return
+
+        await self._send_or_edit(
+            chat_id,
+            live_msg_id or None,
+            premium_card(
+                emojis,
+                "bolt",
+                "Update Pulled! Restarting Bot...",
+                [
+                    f"Commit: <code>{esc_html(before_sha)}</code> -> <code>{esc_html(after_sha)}</code>",
+                    f"Change: <b>{esc_html(commit_msg[:120])}</b>",
+                    f"Packages: <b>{esc_html(pip_note)}</b>",
+                    "Restarting cleanly now — confirmation message will appear in 3–5 seconds!",
+                ],
+            ),
+        )
+        await self.send_log(
+            "#BOT_SELF_UPDATE",
+            "bolt",
+            self.db.get_user(user_id),
+            [
+                ("Commit", f"{before_sha} -> {after_sha}"),
+                ("Summary", commit_msg[:100]),
+                ("Mode", "Force" if force else "Fast-Forward"),
+            ],
+        )
+
+        # Persist update notification target & flush Telegram offset so /update never loops!
+        self.db.set_setting("pending_update_chat_id", str(chat_id))
+        self.db.set_setting("pending_update_msg_id", str(live_msg_id))
+        if self._last_offset > 0:
+            self.db.set_setting("last_update_id", str(self._last_offset))
+            try:
+                await self.api.get_updates(offset=self._last_offset, timeout=0)
+            except Exception:
+                pass
+
+        try:
+            await self.api.close()
+        except Exception:
+            pass
+        try:
+            self.db.conn.close()
+        except Exception:
+            pass
+
+        logger.info("Executing in-place bot restart via os.execv...")
+        os.execv(sys.executable, [sys.executable, *sys.argv])
 
     # ==================== USER CALLBACK HANDLER ====================
     async def handle_callback(self, cb: dict[str, Any]) -> None:
@@ -852,7 +1108,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             if not svc:
                 await self.api.answer_callback(cb_id, "This service is no longer in the catalog.", show_alert=True)
                 return
-            rate, _, disc = self._user_service_rate(user, svc)
+            rate_coins, _, _, disc = self._user_service_rate(user, svc)
             self.states[user_id] = {"step": "order_qty", "service_id": int(svc["service_id"]), "link": prev["link"]}
             await self.api.answer_callback(cb_id, f"Re-ordering #{code} — enter quantity!")
             await self._send_or_edit(
@@ -865,7 +1121,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                     [
                         f"Service: <b>{esc_html(svc['name'])}</b>",
                         f"Pre-filled Target: <code>{esc_html(prev['link'])}</code>",
-                        f"Current Rate: <b>₹{rate:.2f} / 1,000</b>" + (f" (-{disc['discount_pct']:g}% VIP)" if disc["discount_pct"] > 0 else ""),
+                        f"Current Rate: <b>{self.db.fmt_coins(rate_coins)} / 1,000</b>" + (f" (-{disc['discount_pct']:g}% VIP)" if disc["discount_pct"] > 0 else ""),
                         f"Allowed Range: <b>{svc['min_qty']:,}</b> to <b>{svc['max_qty']:,}</b>",
                         f"Last Quantity: <b>{prev['quantity']:,}</b> — send your new quantity now!",
                     ],
@@ -917,12 +1173,22 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             link = str(st["link"])
             margin = self.db.get_effective_margin(svc.get("app_key"))
             disc = self.db.get_user_discount_info(user)
-            p_cost, charged, _ = calculate_order_pricing(
-                float(svc["provider_rate"]), margin, qty, self.db.get_currency_multiplier(), disc["discount_pct"]
+            cpr = self.db.get_coins_per_inr()
+            p_cost, charged_inr, charged_coins, _ = calculate_order_pricing_coins(
+                float(svc["provider_rate"]), margin, qty, self.db.get_currency_multiplier(), disc["discount_pct"], cpr
             )
-            order = self.db.create_manual_order(user_id, svc, link, qty, p_cost, charged, self.db.get_waiting_period())
+            order = self.db.create_manual_order(
+                user_id,
+                svc,
+                link,
+                qty,
+                p_cost,
+                charged_inr,
+                self.db.get_waiting_period(),
+                charged_coins=charged_coins,
+            )
             if not order:
-                await self.api.answer_callback(cb_id, "Insufficient wallet balance!", show_alert=True)
+                await self.api.answer_callback(cb_id, f"Insufficient {self.db.get_coin_name()} balance!", show_alert=True)
                 await self.show_deposit_menu(chat_id, user_id, msg_id)
                 return
             await self.api.answer_callback(cb_id, f"Order #{order['order_code']} Confirmed!")
@@ -935,8 +1201,8 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                     f"Service: <b>{esc_html(order['service_name'])}</b>",
                     f"Quantity: <b>{order['quantity']:,}</b>",
                     f"Target Link: <code>{esc_html(order['link'])}</code>",
-                    f"Amount Deducted: <b>₹{order['charged_amount']:.2f}</b>",
-                    f"Remaining Wallet: <b>₹{rem_bal:.2f}</b>",
+                    f"Deducted: <b>{self.db.fmt_coins(order['charged_coins'])}</b>",
+                    f"Remaining Wallet: <b>{self.db.fmt_coins(rem_bal)}</b>",
                     f"Estimated Fulfillment: <b>{esc_html(order['waiting_period'])}</b>",
                 ],
                 footer="Our fulfillment team has received your order. You will get an instant alert upon completion.",
@@ -952,7 +1218,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                     ("Service ID", f"#{order['service_id']} — {order['service_name'][:48]}"),
                     ("Target Link", order["link"]),
                     ("Quantity", f"{order['quantity']:,}"),
-                    ("User Paid", f"₹{order['charged_amount']:.2f}"),
+                    ("User Paid", f"{self.db.fmt_coins(order['charged_coins'])} (~₹{order['charged_amount']:.2f})"),
                     ("Provider Cost", f"₹{order['provider_cost']:.2f}"),
                     ("Net Profit", f"₹{order['profit']:.2f}"),
                 ],
@@ -1023,7 +1289,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         if data == "menu:redeem":
             self.states[user_id] = {"step": "user_redeem"}
             await self.api.answer_callback(cb_id)
-            await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "gift", "Redeem Promo / Gift Code", ["Send your gift code below to claim instant wallet credit."]), markup([[btn("Cancel", callback_data="menu:home", style="danger")]]))
+            await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "gift", "Redeem Promo / Gift Code", [f"Send your gift code below to claim instant {esc_html(self.db.get_coin_name())}."]), markup([[btn("Cancel", callback_data="menu:home", style="danger")]]))
             return
 
         if data == "menu:search":
@@ -1081,6 +1347,15 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         if int(user.get("banned", 0)) == 1 and not self.db.is_super_owner(user_id):
             await self.api.send_message(chat_id, premium_card(emojis, "alert", "Account Restricted", [f"Contact @{esc_html(self.db.get_owner_username())} for assistance."]))
             return
+
+        # /update — Super Owner DM auto git-pull & safe in-place restart
+        if text.lower() in ("/update", "/update force") or text.lower().startswith("/update@"):
+            parts_u = text.lower().split()
+            if parts_u[0].split("@")[0] == "/update":
+                force_flag = len(parts_u) > 1 and parts_u[1] == "force"
+                self.states.pop(user_id, None)
+                await self.run_self_update(chat_id, user_id, force=force_flag)
+                return
 
         # /getemoji helper for extracting 3D Custom Emoji IDs
         if text.startswith("/getemoji"):
@@ -1148,7 +1423,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                 return
             st["step"] = "order_qty"
             st["link"] = text
-            rate, _, disc = self._user_service_rate(user, svc)
+            rate_coins, _, _, disc = self._user_service_rate(user, svc)
             await self.api.send_message(
                 chat_id,
                 premium_card(
@@ -1157,7 +1432,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                     f"Step 2/2 — Send Quantity (#{svc['service_id']})",
                     [
                         f"Target: <code>{esc_html(text)}</code>",
-                        f"Rate: <b>₹{rate:.2f} / 1,000</b>" + (f" (-{disc['discount_pct']:g}% VIP)" if disc["discount_pct"] > 0 else ""),
+                        f"Rate: <b>{self.db.fmt_coins(rate_coins)} / 1,000</b>" + (f" (-{disc['discount_pct']:g}% VIP)" if disc["discount_pct"] > 0 else ""),
                         f"Allowed Range: <b>{svc['min_qty']:,}</b> to <b>{svc['max_qty']:,}</b>",
                     ],
                 ),
@@ -1179,17 +1454,31 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                 return
             margin = self.db.get_effective_margin(svc.get("app_key"))
             disc = self.db.get_user_discount_info(user)
-            _, charged, _ = calculate_order_pricing(
-                float(svc["provider_rate"]), margin, qty, self.db.get_currency_multiplier(), disc["discount_pct"]
+            cpr = self.db.get_coins_per_inr()
+            _, _, charged_coins, _ = calculate_order_pricing_coins(
+                float(svc["provider_rate"]), margin, qty, self.db.get_currency_multiplier(), disc["discount_pct"], cpr
             )
             bal = self.db.get_user(user_id)["balance"]
-            if bal < charged:
-                short = round(charged - bal, 2)
+            if bal < charged_coins:
+                short_coins = round(charged_coins - bal, 2)
+                need_inr = max(config.MIN_DEPOSIT_INR, float(math.ceil(self.db.coins_to_inr(short_coins))))
                 self.states.pop(user_id, None)
                 await self.api.send_message(
                     chat_id,
-                    premium_card(emojis, "cross", "Insufficient Wallet Balance", [f"Order Total: <b>₹{charged:.2f}</b>", f"Your Balance: <b>₹{bal:.2f}</b>", f"Need <b>₹{short:.2f}</b> more."]),
-                    reply_markup=markup([[btn(f"Add ₹{config.fmt_num(max(config.MIN_DEPOSIT_INR, short))} Now", callback_data=f"dep:amt:{max(config.MIN_DEPOSIT_INR, short)}", style="success", emojis=emojis, icon_key="wallet")], [btn("Main Menu", callback_data="menu:home", style="danger")]]),
+                    premium_card(
+                        emojis,
+                        "cross",
+                        f"Insufficient {self.db.get_coin_name()} Balance",
+                        [
+                            f"Order Total: <b>{self.db.fmt_coins(charged_coins)}</b>",
+                            f"Your Balance: <b>{self.db.fmt_coins(bal)}</b>",
+                            f"Need <b>{self.db.fmt_coins(short_coins)}</b> more (~₹{config.fmt_num(need_inr)} UPI).",
+                        ],
+                    ),
+                    reply_markup=markup([
+                        [btn(f"Pay ₹{config.fmt_num(need_inr)} -> +{config.fmt_coins(self.db.inr_to_coins(need_inr))} {self.db.get_coin_name()}", callback_data=f"dep:amt:{config.fmt_num(need_inr)}", style="success", emojis=emojis, icon_key="wallet")],
+                        [btn("All Deposit Packs", callback_data="menu:deposit", style="primary", emojis=emojis, icon_key="star"), btn("Main Menu", callback_data="menu:home", style="danger")],
+                    ]),
                 )
                 return
             st["step"] = "order_confirm"
@@ -1198,7 +1487,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                 f"Service: <b>#{svc['service_id']} — {esc_html(svc['name'])}</b>",
                 f"Target: <code>{esc_html(st['link'])}</code>",
                 f"Quantity: <b>{qty:,}</b>",
-                f"Total Payable: <b>₹{charged:.2f}</b>",
+                f"Total Payable: <b>{self.db.fmt_coins(charged_coins)}</b>",
                 f"Fulfillment Window: <b>{esc_html(self.db.get_waiting_period())}</b>",
             ]
             if disc["discount_pct"] > 0:
@@ -1207,7 +1496,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                 chat_id,
                 premium_card(emojis, "fire", "Confirm Your Order", confirm_lines),
                 reply_markup=markup([
-                    [btn(f"Confirm & Pay ₹{charged:.2f}", callback_data="order:confirm", style="success", emojis=emojis, icon_key="check")],
+                    [btn(f"Confirm & Pay {self.db.fmt_coins(charged_coins)}", callback_data="order:confirm", style="success", emojis=emojis, icon_key="check")],
                     [btn("Cancel", callback_data="menu:home", style="danger", emojis=emojis, icon_key="cross")],
                 ]),
             )
@@ -1224,12 +1513,13 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             if not results:
                 await self.api.send_message(chat_id, quote("No matching services found."), reply_markup=markup([[btn("Browse Apps", callback_data="menu:apps", style="primary"), btn("Main Menu", callback_data="menu:home", style="danger")]]))
                 return
+            cn = self.db.get_coin_name()
             rows = []
             for s in results:
-                rate, _, _ = self._user_service_rate(user, s)
+                rate_coins, _, _, _ = self._user_service_rate(user, s)
                 rows.append([
                     btn(
-                        f"#{s['service_id']} • ₹{rate:.2f}/1K — {s['name'][:26]}",
+                        f"#{s['service_id']} • {config.fmt_coins(rate_coins)} {cn}/1K — {s['name'][:22]}",
                         callback_data=f"svc:{s['service_id']}:{s['app_key']}:{s['sub_key']}",
                         style="primary",
                         emojis=emojis,
@@ -1273,16 +1563,28 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             await self.api.send_message(chat_id, premium_card(emojis, "cross", "Promo Failed", [esc_html(msg_or_code)]), reply_markup=markup([[btn("Main Menu", callback_data="menu:home", style="primary")]]))
             return
         bal = self.db.get_user(user_id)["balance"]
-        await self.send_log("#PROMO_CLAIMED", "gift", self.db.get_user(user_id), [("Code", msg_or_code), ("Credited", f"₹{amt:.2f}"), ("New Balance", f"₹{bal:.2f}")])
-        await self.api.send_message(chat_id, premium_card(emojis, "gift", "Gift Code Redeemed!", [f"Code: <code>{msg_or_code}</code>", f"Credited: <b>+₹{amt:.2f}</b>", f"New Wallet Balance: <b>₹{bal:.2f}</b>"]), reply_markup=markup([[btn("Order Services", callback_data="menu:apps", style="success", emojis=emojis, icon_key="cart"), btn("Main Menu", callback_data="menu:home", style="primary")]]))
+        await self.send_log("#PROMO_CLAIMED", "gift", self.db.get_user(user_id), [("Code", msg_or_code), ("Credited", f"+{self.db.fmt_coins(amt)}"), ("New Balance", self.db.fmt_coins(bal))])
+        await self.api.send_message(chat_id, premium_card(emojis, "gift", "Gift Code Redeemed!", [f"Code: <code>{msg_or_code}</code>", f"Credited: <b>+{self.db.fmt_coins(amt)}</b>", f"New Wallet Balance: <b>{self.db.fmt_coins(bal)}</b>"]), reply_markup=markup([[btn("Order Services", callback_data="menu:apps", style="success", emojis=emojis, icon_key="cart"), btn("Main Menu", callback_data="menu:home", style="primary")]]))
 
     async def _show_dep_numpad(self, chat_id: int, msg_id: int | None, val: str) -> None:
         emojis = self.db.get_emojis()
-        text = premium_card(emojis, "wallet", "Enter Custom Deposit Amount", [f"Amount: <b>₹{val or '0'}</b>", f"Minimum Deposit: <b>₹{config.MIN_DEPOSIT_INR:g}</b>"])
-        await self._send_or_edit(chat_id, msg_id, text, build_numpad("dep_pad", emojis, back_cb="menu:deposit", back_label="Quick Packs"))
+        inr_val = float(val) if val else 0.0
+        coins_preview = self.db.inr_to_coins(inr_val) if inr_val > 0 else 0.0
+        text = premium_card(
+            emojis,
+            "wallet",
+            "Enter Custom Deposit Amount (₹)",
+            [
+                f"Pay Amount: <b>₹{val or '0'}</b>",
+                f"You Receive: <b>+{self.db.fmt_coins(coins_preview)}</b>",
+                f"Live Rate: <b>₹100 = {self.db.fmt_coins(self.db.inr_to_coins(100))}</b> | Min: <b>₹{config.MIN_DEPOSIT_INR:g}</b>",
+            ],
+        )
+        await self._send_or_edit(chat_id, msg_id, text, build_numpad("dep_pad", emojis, back_cb="menu:deposit", back_label="Pack List"))
 
     async def _alert_admins_new_order(self, order: dict[str, Any], user: dict[str, Any]) -> None:
         emojis = self.db.get_emojis()
+        o_coins = float(order.get("charged_coins") or self.db.inr_to_coins(order["charged_amount"]))
         card = premium_card(
             emojis,
             "clock",
@@ -1292,7 +1594,8 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                 f"Service ID: <code>#{order['service_id']}</code> — {esc_html(order['service_name'])}",
                 f"Target Link: <code>{esc_html(order['link'])}</code>",
                 f"Quantity: <b>{order['quantity']:,}</b>",
-                f"User Paid: <b>₹{order['charged_amount']:.2f}</b> | Cost: <b>₹{order['provider_cost']:.2f}</b> | Profit: <b>₹{order['profit']:.2f}</b>",
+                f"User Paid: <b>{self.db.fmt_coins(o_coins)}</b> (~₹{order['charged_amount']:.2f})",
+                f"Cost: <b>₹{order['provider_cost']:.2f}</b> | Profit: <b>₹{order['profit']:.2f}</b>",
             ],
             footer="Fulfill manually on smmvault.in, then update status below:",
         )
@@ -1320,8 +1623,9 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                 rf_tag = " | Refill Sent"
             elif o.get("refill_requested_at"):
                 rf_tag = " | Refill Queued"
+            o_coins = float(o.get("charged_coins") or self.db.inr_to_coins(o["charged_amount"]))
             lines.append(
-                f"• <b>#{o['order_code']}</b> [{o['status'].upper()}{rf_tag}] — ₹{o['charged_amount']:.2f}\n  {esc_html(o['service_name'][:44])} ({o['quantity']:,})"
+                f"• <b>#{o['order_code']}</b> [{o['status'].upper()}{rf_tag}] — {self.db.fmt_coins(o_coins)}\n  {esc_html(o['service_name'][:44])} ({o['quantity']:,})"
             )
             btn_row = [btn(f"Re-Order #{o['order_code']}", callback_data=f"reorder:{o['order_code']}", style="success", emojis=emojis, icon_key="fire")]
             if o["status"] == "completed" and int(o.get("refill_eligible", 0)) == 1 and not (o.get("refill_requested_at") and o.get("refill_requested_at") != "DONE"):
@@ -1419,6 +1723,48 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             except Exception as exc:
                 logger.warning("Auto-backup failed: %s", exc)
 
+    async def _notify_post_update_if_pending(self) -> None:
+        pending_chat = self.db.get_int("pending_update_chat_id", 0)
+        pending_msg = self.db.get_int("pending_update_msg_id", 0)
+        if not pending_chat:
+            return
+        self.db.set_setting("pending_update_chat_id", "0")
+        self.db.set_setting("pending_update_msg_id", "0")
+        repo = self._find_git_repo()
+        sha = "live"
+        subject = "Updated successfully"
+        if repo:
+            _, sha_out, _ = await self._run_shell(["git", "rev-parse", "--short", "HEAD"], repo)
+            _, subj_out, _ = await self._run_shell(["git", "log", "-1", "--pretty=format:%s"], repo)
+            if sha_out:
+                sha = sha_out
+            if subj_out:
+                subject = subj_out
+        emojis = self.db.get_emojis()
+        card = premium_card(
+            emojis,
+            "check",
+            "Bot Updated & Back Online!",
+            [
+                f"Active Commit: <code>{esc_html(sha)}</code>",
+                f"Latest Change: <b>{esc_html(subject[:140])}</b>",
+                f"Live Rate: <b>₹100 = {self.db.fmt_coins(self.db.inr_to_coins(100))}</b>",
+                f"Time: <code>{config.log_date_ist()} IST</code>",
+            ],
+        )
+        try:
+            await self._send_or_edit(
+                pending_chat,
+                pending_msg or None,
+                card,
+                markup([[btn("Admin Control Room", callback_data="adm:home", style="primary", emojis=emojis, icon_key="admin"), btn("Main Menu", callback_data="menu:home", style="success")]]),
+            )
+        except Exception:
+            try:
+                await self.api.send_message(pending_chat, card)
+            except Exception:
+                pass
+
     async def _safe_call(self, coro: Any) -> None:
         try:
             await coro
@@ -1427,7 +1773,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
 
     async def run(self) -> None:
         me = await self.api.get_me()
-        logger.info("Started @%s (%s) — Enterprise SMMVault Read-Only + FamGateway UPI", me.get("username", "bot"), config.BOT_NAME)
+        logger.info("Started @%s (%s) — Enterprise SMMVault Coins Edition + FamGateway UPI", me.get("username", "bot"), config.BOT_NAME)
 
         if self.db.count_services() == 0:
             try:
@@ -1437,9 +1783,11 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             except Exception as exc:
                 logger.warning("Initial sync skipped: %s", exc)
 
+        await self._notify_post_update_if_pending()
+
         asyncio.create_task(self.auto_backup_loop())
         asyncio.create_task(self.daily_report_loop())
-        offset = 0
+        offset = self._last_offset
         try:
             while True:
                 try:
@@ -1448,12 +1796,15 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                     logger.warning("Polling retry: %s", exc)
                     await asyncio.sleep(3)
                     continue
-                for upd in updates:
-                    offset = max(offset, int(upd["update_id"]) + 1)
-                    if "callback_query" in upd:
-                        asyncio.create_task(self._safe_call(self.handle_callback(upd["callback_query"])))
-                    elif "message" in upd:
-                        asyncio.create_task(self._safe_call(self.handle_message(upd["message"])))
+                if updates:
+                    for upd in updates:
+                        offset = max(offset, int(upd["update_id"]) + 1)
+                        self._last_offset = offset
+                        if "callback_query" in upd:
+                            asyncio.create_task(self._safe_call(self.handle_callback(upd["callback_query"])))
+                        elif "message" in upd:
+                            asyncio.create_task(self._safe_call(self.handle_message(upd["message"])))
+                    self.db.set_setting("last_update_id", str(self._last_offset))
         finally:
             await self.api.close()
 

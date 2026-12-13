@@ -141,8 +141,10 @@ class Database:
             "ALTER TABLE deposits ADD COLUMN chat_id INTEGER DEFAULT 0",
             "ALTER TABLE deposits ADD COLUMN qr_msg_id INTEGER DEFAULT 0",
             "ALTER TABLE deposits ADD COLUMN status_msg_id INTEGER DEFAULT 0",
+            "ALTER TABLE deposits ADD COLUMN coins_credited REAL DEFAULT 0.0",
             "ALTER TABLE orders ADD COLUMN refill_requested_at TEXT DEFAULT ''",
             "ALTER TABLE orders ADD COLUMN refill_eligible INTEGER DEFAULT 0",
+            "ALTER TABLE orders ADD COLUMN charged_coins REAL DEFAULT 0.0",
         ]
         for sql in migrations:
             try:
@@ -156,11 +158,14 @@ class Database:
             "service_stopped": "0",
             "margin_percent": str(config.DEFAULT_MARGIN_PERCENT),
             "currency_multiplier": str(config.DEFAULT_CURRENCY_MULTIPLIER),
+            "coins_per_inr": str(config.DEFAULT_COINS_PER_INR),
+            "coin_name": config.DEFAULT_COIN_NAME,
+            "deposit_packs_json": json.dumps(config.QUICK_DEPOSIT_AMOUNTS),
             "waiting_period": config.DEFAULT_WAITING_PERIOD,
             "welcome_bonus": "0.0",
             "bonus_enabled": "0",
             "referral_enabled": "1",
-            "ref_bonus": "0.5",
+            "ref_bonus": str(config.DEFAULT_REFERRAL_COINS),
             "vip_ref_target": "10",
             "vip_ref_discount_pct": "5.0",
             "vip_deposit_target": "1000.0",
@@ -169,6 +174,9 @@ class Database:
             "pinned_services_json": "[]",
             "hidden_services_json": "[]",
             "last_daily_report_date": "",
+            "last_update_id": "0",
+            "pending_update_chat_id": "0",
+            "pending_update_msg_id": "0",
             "log_channel_id": "0",
             "log_channel_title": "Not Configured",
             "backup_channel_id": "0",
@@ -189,7 +197,33 @@ class Database:
             (config.DEFAULT_SUPER_OWNER_ID, all_p, config.DEFAULT_SUPER_OWNER_ID, config.full_date_ist()),
         )
         self.conn.commit()
+        self._migrate_inr_to_coins_if_needed()
         self.reclassify_cached_services()
+
+    def _migrate_inr_to_coins_if_needed(self) -> None:
+        """One-time safe upgrade: convert legacy INR balances/orders/deposits to Coins without losing value."""
+        if self.get_setting("economy_migrated_coins", "") == "1":
+            return
+        rate = self.get_coins_per_inr()
+        cur = self.conn.cursor()
+        legacy_users = cur.execute("SELECT COUNT(*) AS c FROM users WHERE balance > 0 OR total_spent > 0").fetchone()["c"]
+        legacy_orders = cur.execute("SELECT COUNT(*) AS c FROM orders WHERE COALESCE(charged_coins, 0) = 0 AND charged_amount > 0").fetchone()["c"]
+        legacy_deps = cur.execute("SELECT COUNT(*) AS c FROM deposits WHERE COALESCE(coins_credited, 0) = 0 AND amount > 0").fetchone()["c"]
+
+        if legacy_users > 0 or legacy_orders > 0 or legacy_deps > 0:
+            cur.execute("UPDATE users SET balance = ROUND(balance * ?, 2), total_spent = ROUND(total_spent * ?, 2)", (rate, rate))
+            cur.execute("UPDATE orders SET charged_coins = ROUND(charged_amount * ?, 2) WHERE COALESCE(charged_coins, 0) = 0", (rate,))
+            cur.execute("UPDATE deposits SET coins_credited = ROUND(amount * ?, 2) WHERE COALESCE(coins_credited, 0) = 0", (rate,))
+            old_ref = self.get_float("ref_bonus", config.DEFAULT_REFERRAL_COINS)
+            if 0 < old_ref < 5.0:
+                cur.execute(
+                    "INSERT INTO settings (key, value) VALUES ('ref_bonus', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (str(round(old_ref * rate, 2)),),
+                )
+        cur.execute(
+            "INSERT INTO settings (key, value) VALUES ('economy_migrated_coins', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
+        )
+        self.conn.commit()
 
     def reclassify_cached_services(self) -> int:
         """Auto-classify any migrated v1 services_cache rows into App -> Sub-Service folders."""
@@ -336,6 +370,36 @@ class Database:
 
     def get_currency_multiplier(self) -> float:
         return max(0.01, self.get_float("currency_multiplier", config.DEFAULT_CURRENCY_MULTIPLIER))
+
+    def get_coins_per_inr(self) -> float:
+        return max(0.01, self.get_float("coins_per_inr", config.DEFAULT_COINS_PER_INR))
+
+    def get_coin_name(self) -> str:
+        return (self.get_setting("coin_name", config.DEFAULT_COIN_NAME) or "Coins").strip()
+
+    def fmt_coins(self, val: float) -> str:
+        return config.fmt_coins(val, self.get_coin_name())
+
+    def inr_to_coins(self, amount_inr: float) -> float:
+        return round(max(0.0, float(amount_inr)) * self.get_coins_per_inr(), 2)
+
+    def coins_to_inr(self, coins: float) -> float:
+        return round(max(0.0, float(coins)) / self.get_coins_per_inr(), 2)
+
+    def get_deposit_packs(self) -> list[int]:
+        try:
+            raw = json.loads(self.get_setting("deposit_packs_json", "[]"))
+            packs = [int(x) for x in raw if int(x) >= int(config.MIN_DEPOSIT_INR)]
+            if packs:
+                return packs
+        except Exception:
+            pass
+        return list(config.QUICK_DEPOSIT_AMOUNTS)
+
+    def set_deposit_packs(self, packs: list[int]) -> None:
+        clean = sorted({int(x) for x in packs if int(x) >= int(config.MIN_DEPOSIT_INR)})
+        if clean:
+            self.set_setting("deposit_packs_json", json.dumps(clean))
 
     def get_waiting_period(self) -> str:
         return self.get_setting("waiting_period", config.DEFAULT_WAITING_PERIOD)
@@ -499,7 +563,7 @@ class Database:
         ref_id = u.get("referred_by")
         if not ref_id or int(ref_id) == user_id or int(u.get("ref_rewarded", 0)) == 1:
             return None
-        bonus = round(max(0.0, self.get_float("ref_bonus", 0.5)), 2)
+        bonus = round(max(0.0, self.get_float("ref_bonus", config.DEFAULT_REFERRAL_COINS)), 2)
         self.conn.execute("UPDATE users SET ref_rewarded = 1 WHERE user_id = ?", (user_id,))
         self.conn.execute(
             "UPDATE users SET balance = ROUND(balance + ?, 2), referrals = referrals + 1 WHERE user_id = ?",
@@ -515,6 +579,7 @@ class Database:
             "bonus": bonus,
             "referrals": int(ref_u["referrals"]),
             "new_balance": float(ref_u["balance"]),
+            "vip_target": vip_target,
             "just_unlocked_vip": just_unlocked,
             "vip_discount_pct": vip_disc,
         }
@@ -715,16 +780,19 @@ class Database:
         chat_id: int = 0,
         qr_msg_id: int = 0,
         status_msg_id: int = 0,
-    ) -> None:
+        coins_credited: float | None = None,
+    ) -> float:
+        coins = round(float(coins_credited), 2) if coins_credited is not None else self.inr_to_coins(amount)
         self.conn.execute(
             """
             INSERT OR REPLACE INTO deposits
-            (order_id, user_id, amount, status, chat_id, qr_msg_id, status_msg_id, created_at)
-            VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)
+            (order_id, user_id, amount, coins_credited, status, chat_id, qr_msg_id, status_msg_id, created_at)
+            VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)
             """,
-            (order_id, user_id, round(amount, 2), chat_id, qr_msg_id, status_msg_id, config.full_date_ist()),
+            (order_id, user_id, round(amount, 2), coins, chat_id, qr_msg_id, status_msg_id, config.full_date_ist()),
         )
         self.conn.commit()
+        return coins
 
     def get_deposit(self, order_id: str) -> dict[str, Any] | None:
         row = self.conn.execute("SELECT * FROM deposits WHERE order_id = ?", (order_id,)).fetchone()
@@ -748,17 +816,20 @@ class Database:
         if not row:
             return None
         amount = float(row["amount"])
+        coins = float(row["coins_credited"] or 0.0)
+        if coins <= 0:
+            coins = self.inr_to_coins(amount)
         user_id = int(row["user_id"])
         cur.execute(
-            "UPDATE deposits SET status = 'success', utr = ?, sender_name = ?, paid_at = ? WHERE order_id = ? AND status = 'pending'",
-            (utr or "", sender_name or "", config.full_date_ist(), order_id),
+            "UPDATE deposits SET status = 'success', coins_credited = ?, utr = ?, sender_name = ?, paid_at = ? WHERE order_id = ? AND status = 'pending'",
+            (coins, utr or "", sender_name or "", config.full_date_ist(), order_id),
         )
         if cur.rowcount == 0:
             self.conn.rollback()
             return None
         cur.execute(
             "UPDATE users SET balance = ROUND(balance + ?, 2), total_paid_inr = ROUND(total_paid_inr + ?, 2) WHERE user_id = ?",
-            (amount, amount, user_id),
+            (coins, amount, user_id),
         )
         self.conn.commit()
         user = self.get_user(user_id)
@@ -767,6 +838,7 @@ class Database:
             "user_id": user_id,
             "user_name": user["full_name"] or user["username"] or "User",
             "amount": amount,
+            "coins_credited": coins,
             "utr": utr,
             "sender_name": sender_name,
             "new_balance": float(user["balance"]),
@@ -789,25 +861,27 @@ class Database:
         provider_cost: float,
         charged_amount: float,
         waiting_period: str,
+        charged_coins: float | None = None,
     ) -> dict[str, Any] | None:
+        coins_to_deduct = round(float(charged_coins), 2) if charged_coins is not None else self.inr_to_coins(charged_amount)
         cur = self.conn.cursor()
         user = cur.execute("SELECT balance FROM users WHERE user_id = ?", (user_id,)).fetchone()
-        if not user or float(user["balance"]) < charged_amount:
+        if not user or float(user["balance"]) < coins_to_deduct:
             return None
 
         now = config.full_date_ist()
         profit = round(charged_amount - provider_cost, 2)
         cur.execute(
             "UPDATE users SET balance = ROUND(balance - ?, 2), total_spent = ROUND(total_spent + ?, 2), orders_count = orders_count + 1 WHERE user_id = ?",
-            (charged_amount, charged_amount, user_id),
+            (coins_to_deduct, coins_to_deduct, user_id),
         )
         temp_code = f"TMP-{user_id}-{int(config.now_ist().timestamp())}"
         cur.execute(
             """
             INSERT INTO orders
             (order_code, user_id, service_id, service_name, category, link, quantity,
-             provider_cost, charged_amount, profit, status, waiting_period, refill_eligible, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+             provider_cost, charged_amount, charged_coins, profit, status, waiting_period, refill_eligible, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
             """,
             (
                 temp_code,
@@ -819,6 +893,7 @@ class Database:
                 quantity,
                 round(provider_cost, 2),
                 round(charged_amount, 2),
+                coins_to_deduct,
                 profit,
                 waiting_period,
                 1 if service.get("refill") else 0,
@@ -858,9 +933,12 @@ class Database:
             (new_status, config.full_date_ist(), order_code),
         )
         if new_status == "refunded":
+            refund_coins = float(order.get("charged_coins") or 0.0)
+            if refund_coins <= 0:
+                refund_coins = self.inr_to_coins(float(order["charged_amount"]))
             cur.execute(
                 "UPDATE users SET balance = ROUND(balance + ?, 2) WHERE user_id = ?",
-                (float(order["charged_amount"]), int(order["user_id"])),
+                (refund_coins, int(order["user_id"])),
             )
         self.conn.commit()
         return self.get_order_by_code(order_code)
@@ -930,7 +1008,7 @@ class Database:
             "SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS c FROM deposits WHERE status = 'success' AND created_at LIKE ?",
             (f"{today_prefix}%",),
         ).fetchone()
-        wallets = self.conn.execute("SELECT COALESCE(SUM(balance), 0) AS bal FROM users").fetchone()["bal"]
+        wallets = float(self.conn.execute("SELECT COALESCE(SUM(balance), 0) AS bal FROM users").fetchone()["bal"])
         return {
             "users": int(users_count),
             "banned": int(banned_count),
@@ -944,6 +1022,7 @@ class Database:
             "deposits_all_count": int(deposits_all["c"]),
             "deposits_today": round(float(deposits_today["total"]), 2),
             "deposits_today_count": int(deposits_today["c"]),
-            "wallets_total": round(float(wallets), 2),
+            "wallets_total": round(wallets, 2),
+            "wallets_total_inr": self.coins_to_inr(wallets),
             "services": self.count_services(),
         }

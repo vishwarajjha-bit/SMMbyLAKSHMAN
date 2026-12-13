@@ -1,4 +1,4 @@
-"""Read-Only SMMVault service catalog fetcher and dynamic margin + VIP discount calculator.
+"""Read-Only SMMVault service catalog fetcher and dynamic margin + VIP discount + Coins calculator.
 
 IMPORTANT: Strictly READ-ONLY (action=services ONLY). Zero automated order execution exists.
 """
@@ -26,6 +26,18 @@ def calculate_selling_rate(
     return round(gross * (1.0 - disc / 100.0), 2)
 
 
+def calculate_selling_rate_coins(
+    provider_rate: float,
+    margin_percent: float,
+    currency_multiplier: float = 1.0,
+    discount_percent: float = 0.0,
+    coins_per_inr: float = config.DEFAULT_COINS_PER_INR,
+) -> tuple[float, float]:
+    rate_inr = calculate_selling_rate(provider_rate, margin_percent, currency_multiplier, discount_percent)
+    rate_coins = round(rate_inr * max(0.01, float(coins_per_inr)), 2)
+    return rate_inr, rate_coins
+
+
 def calculate_order_pricing(
     provider_rate: float,
     margin_percent: float,
@@ -39,6 +51,25 @@ def calculate_order_pricing(
     charged_amount = round((selling_rate_inr * quantity) / 1000.0, 2)
     profit = round(charged_amount - provider_cost, 2)
     return provider_cost, charged_amount, profit
+
+
+def calculate_order_pricing_coins(
+    provider_rate: float,
+    margin_percent: float,
+    quantity: int,
+    currency_multiplier: float = 1.0,
+    discount_percent: float = 0.0,
+    coins_per_inr: float = config.DEFAULT_COINS_PER_INR,
+) -> tuple[float, float, float, float]:
+    """Return (provider_cost_inr, charged_inr, charged_coins, net_profit_inr) at the live credit rate & margin."""
+    provider_cost, charged_inr, profit = calculate_order_pricing(
+        provider_rate, margin_percent, quantity, currency_multiplier, discount_percent
+    )
+    _, selling_rate_coins = calculate_selling_rate_coins(
+        provider_rate, margin_percent, currency_multiplier, discount_percent, coins_per_inr
+    )
+    charged_coins = round((selling_rate_coins * quantity) / 1000.0, 2)
+    return provider_cost, charged_inr, charged_coins, profit
 
 
 async def fetch_smmvault_services() -> list[dict[str, Any]]:

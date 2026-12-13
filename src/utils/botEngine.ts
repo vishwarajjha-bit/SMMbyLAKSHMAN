@@ -3,6 +3,7 @@ import type { BotConfig, SmmService } from '../types/bot';
 export interface PriceBreakdown {
   providerRateInr: number;
   sellingRateInr: number;
+  sellingRateCoins: number;
   profitPer1k: number;
   effectiveMarginPercent: number;
 }
@@ -10,6 +11,7 @@ export interface PriceBreakdown {
 export interface OrderPricing {
   providerCost: number;
   chargedAmount: number;
+  chargedCoins: number;
   profit: number;
 }
 
@@ -22,22 +24,46 @@ export function roundInr(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
+export function inrToCoins(inr: number, coinsPerInr: number = 130): number {
+  const safeInr = Math.max(0, Number.isFinite(inr) ? inr : 0);
+  const safeRate = Math.max(0.01, Number.isFinite(coinsPerInr) ? coinsPerInr : 130);
+  return roundInr(safeInr * safeRate);
+}
+
+export function coinsToInr(coins: number, coinsPerInr: number = 130): number {
+  const safeCoins = Math.max(0, Number.isFinite(coins) ? coins : 0);
+  const safeRate = Math.max(0.01, Number.isFinite(coinsPerInr) ? coinsPerInr : 130);
+  return roundInr(safeCoins / safeRate);
+}
+
+export function formatCoins(coins: number, coinName: string = 'Coins'): string {
+  const rounded = roundInr(coins);
+  const formatted = Number.isInteger(rounded)
+    ? rounded.toLocaleString('en-IN')
+    : rounded.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `${formatted} ${coinName}`;
+}
+
 export function calculateSellingRate(
   providerRate: number,
   marginPercent: number,
   currencyMultiplier: number = 1.0,
+  coinsPerInr: number = 130,
 ): PriceBreakdown {
   const safeRate = Math.max(0, Number.isFinite(providerRate) ? providerRate : 0);
   const safeMargin = Math.max(0, Number.isFinite(marginPercent) ? marginPercent : 0);
   const safeMultiplier = Math.max(0.01, Number.isFinite(currencyMultiplier) ? currencyMultiplier : 1);
+  const safeCoinsPerInr = Math.max(0.01, Number.isFinite(coinsPerInr) ? coinsPerInr : 130);
 
   const providerRateInr = roundInr(safeRate * safeMultiplier);
   const sellingRateInr = roundInr(providerRateInr * (1 + safeMargin / 100));
+  const sellingRateCoins = roundInr(sellingRateInr * safeCoinsPerInr);
   const profitPer1k = roundInr(sellingRateInr - providerRateInr);
 
   return {
     providerRateInr,
     sellingRateInr,
+    sellingRateCoins,
     profitPer1k,
     effectiveMarginPercent: safeMargin,
   };
@@ -48,25 +74,28 @@ export function calculateOrderTotal(
   marginPercent: number,
   quantity: number,
   currencyMultiplier: number = 1.0,
+  coinsPerInr: number = 130,
 ): OrderPricing {
   const safeQty = Math.max(0, Math.floor(Number.isFinite(quantity) ? quantity : 0));
-  const { providerRateInr, sellingRateInr } = calculateSellingRate(
+  const { providerRateInr, sellingRateInr, sellingRateCoins } = calculateSellingRate(
     providerRate,
     marginPercent,
     currencyMultiplier,
+    coinsPerInr,
   );
   const providerCost = roundInr((providerRateInr * safeQty) / 1000);
   const chargedAmount = roundInr((sellingRateInr * safeQty) / 1000);
+  const chargedCoins = roundInr((sellingRateCoins * safeQty) / 1000);
   const profit = roundInr(chargedAmount - providerCost);
 
-  return { providerCost, chargedAmount, profit };
+  return { providerCost, chargedAmount, chargedCoins, profit };
 }
 
 export function validateOrderInput(
   service: SmmService,
   link: string,
   quantity: number,
-  userBalance: number,
+  userBalanceCoins: number,
   config: BotConfig,
 ): ValidationResult {
   const trimmedLink = link.trim();
@@ -102,18 +131,20 @@ export function validateOrderInput(
     };
   }
 
-  const { chargedAmount } = calculateOrderTotal(
+  const { chargedCoins } = calculateOrderTotal(
     service.providerRate,
     config.marginPercent,
     quantity,
     config.currencyMultiplier,
+    config.coinsPerInr,
   );
 
-  if (chargedAmount > userBalance) {
-    const shortfall = roundInr(chargedAmount - userBalance);
+  if (chargedCoins > userBalanceCoins) {
+    const shortfall = roundInr(chargedCoins - userBalanceCoins);
+    const neededInr = Math.max(config.minDepositInr, Math.ceil(coinsToInr(shortfall, config.coinsPerInr)));
     return {
       valid: false,
-      error: `Insufficient wallet balance. Need ₹${shortfall.toFixed(2)} more via FamGateway UPI.`,
+      error: `Insufficient ${config.coinName.toLowerCase()}. Need ${formatCoins(shortfall, config.coinName)} more (~₹${neededInr} UPI deposit).`,
     };
   }
 

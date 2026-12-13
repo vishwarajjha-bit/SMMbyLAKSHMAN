@@ -35,6 +35,15 @@ def fmt_num(val: float) -> int | float:
         return 0
 
 
+def fmt_coins(val: float, coin_name: str = "Coins") -> str:
+    try:
+        rval = round(float(val), 2)
+        num_str = f"{int(rval):,}" if rval == int(rval) else f"{rval:,.2f}"
+        return f"{num_str} {coin_name}"
+    except Exception:
+        return f"0 {coin_name}"
+
+
 BOT_TOKEN: str = os.getenv("BOT_TOKEN", "").strip()
 
 _raw_owner = os.getenv("SUPER_OWNER_ID") or os.getenv("ADMIN_IDS", "123456789").split(",")[0]
@@ -53,9 +62,12 @@ FAMGATEWAY_API_KEY: str = os.getenv("FAMGATEWAY_API_KEY", "").strip()
 
 DEFAULT_MARGIN_PERCENT: float = float(os.getenv("DEFAULT_MARGIN_PERCENT", "35"))
 DEFAULT_CURRENCY_MULTIPLIER: float = float(os.getenv("DEFAULT_CURRENCY_MULTIPLIER", "1"))
+DEFAULT_COINS_PER_INR: float = float(os.getenv("DEFAULT_COINS_PER_INR", "130"))
+DEFAULT_COIN_NAME: str = os.getenv("DEFAULT_COIN_NAME", "Coins").strip() or "Coins"
+DEFAULT_REFERRAL_COINS: float = float(os.getenv("DEFAULT_REFERRAL_COINS", "50"))
 DEFAULT_WAITING_PERIOD: str = os.getenv("DEFAULT_WAITING_PERIOD", "4–5 Hours").strip()
 MIN_DEPOSIT_INR: float = float(os.getenv("MIN_DEPOSIT_INR", "10"))
-QUICK_DEPOSIT_AMOUNTS: list[int] = [50,100,250,500]
+QUICK_DEPOSIT_AMOUNTS: list[int] = [50,100,250,500,1000]
 SECRET_ADMIN_CODE: str = os.getenv("SECRET_ADMIN_CODE", "7872").strip()
 
 DB_PATH: str = os.getenv("DB_PATH", "smm_bot.db").strip()

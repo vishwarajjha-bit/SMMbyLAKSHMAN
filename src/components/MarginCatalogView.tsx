@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowUpRight, Search } from 'lucide-react';
 import type { BotConfig, SmmService } from '../types/bot';
-import { calculateSellingRate, formatInr } from '../utils/botEngine';
+import { calculateSellingRate, formatCoins, formatInr, roundInr } from '../utils/botEngine';
 
 interface MarginCatalogViewProps {
   config: BotConfig;
@@ -56,7 +56,7 @@ export function MarginCatalogView({
             </p>
           </div>
           <div className="text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap">
-            Formula: Base × {config.currencyMultiplier}x × (1 + {config.marginPercent}%)
+            Formula: Base × {config.currencyMultiplier}x × (1 + {config.marginPercent}%) × {config.coinsPerInr} {config.coinName}/₹
           </div>
         </div>
 
@@ -112,6 +112,29 @@ export function MarginCatalogView({
           </div>
 
           <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <label htmlFor="cfg-coins-100" className="text-xs font-medium text-slate-700">
+                {config.coinName} per ₹100
+              </label>
+              <span className="text-xs font-mono font-semibold text-emerald-700 tabular-nums">
+                {config.coinsPerInr}/₹
+              </span>
+            </div>
+            <input
+              id="cfg-coins-100"
+              type="number"
+              min={100}
+              step={500}
+              value={Math.round(config.coinsPerInr * 100)}
+              onChange={(e) => {
+                const per100 = Math.max(100, Number(e.target.value) || 100);
+                onChangeConfig({ coinsPerInr: roundInr(per100 / 100) });
+              }}
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </div>
+
+          <div>
             <label htmlFor="cfg-waiting-period" className="block text-xs font-medium text-slate-700 mb-1.5">
               Order Waiting Period Text
             </label>
@@ -122,20 +145,6 @@ export function MarginCatalogView({
               onChange={(e) => onChangeConfig({ waitingPeriodText: e.target.value })}
               placeholder="4–5 Hours"
               className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="cfg-admin-id" className="block text-xs font-medium text-slate-700 mb-1.5">
-              Admin Telegram User ID
-            </label>
-            <input
-              id="cfg-admin-id"
-              type="text"
-              value={config.adminTelegramId}
-              onChange={(e) => onChangeConfig({ adminTelegramId: e.target.value })}
-              placeholder="123456789"
-              className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
           </div>
         </div>
@@ -188,7 +197,7 @@ export function MarginCatalogView({
                 <th className="py-3 px-4">ID</th>
                 <th className="py-3 px-4">Service &amp; Category</th>
                 <th className="py-3 px-4 text-right">SMMVault / 1K</th>
-                <th className="py-3 px-4 text-right">Bot Price / 1K</th>
+                <th className="py-3 px-4 text-right">Bot Price ({config.coinName} / 1K)</th>
                 <th className="py-3 px-4 text-right">Profit / 1K</th>
                 <th className="py-3 px-4 text-right">Min – Max</th>
                 <th className="py-3 px-4 text-right">Action</th>
@@ -207,6 +216,7 @@ export function MarginCatalogView({
                     svc.providerRate,
                     config.marginPercent,
                     config.currencyMultiplier,
+                    config.coinsPerInr,
                   );
                   return (
                     <tr key={svc.service} className="hover:bg-slate-50/80 transition-colors">
@@ -222,8 +232,13 @@ export function MarginCatalogView({
                       <td className="py-3 px-4 text-right font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
                         {formatInr(breakdown.providerRateInr)}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono text-sm font-semibold text-slate-900 tabular-nums whitespace-nowrap">
-                        {formatInr(breakdown.sellingRateInr)}
+                      <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
+                        <div className="text-sm font-semibold text-slate-900">
+                          {formatCoins(breakdown.sellingRateCoins, config.coinName)}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          ≈ {formatInr(breakdown.sellingRateInr)}
+                        </div>
                       </td>
                       <td className="py-3 px-4 text-right font-mono text-xs font-semibold text-emerald-700 tabular-nums whitespace-nowrap">
                         +{formatInr(breakdown.profitPer1k)}

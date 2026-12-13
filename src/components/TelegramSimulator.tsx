@@ -11,7 +11,9 @@ import { EMOJI_FALLBACKS } from '../data/smmvaultServices';
 import {
   calculateOrderTotal,
   calculateSellingRate,
+  formatCoins,
   formatInr,
+  inrToCoins,
   validateOrderInput,
 } from '../utils/botEngine';
 
@@ -331,7 +333,15 @@ export function TelegramSimulator({
                     data-testid="sim-wallet-balance"
                     className="font-mono tabular-nums font-semibold text-emerald-300"
                   >
-                    {formatInr(walletBalance)}
+                    {formatCoins(walletBalance, config.coinName)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-300 flex items-center gap-1.5">
+                    <Tg3DEmoji slot="star" /> Live Rate
+                  </span>
+                  <span className="font-mono tabular-nums text-amber-300 font-semibold">
+                    ₹100 = {formatCoins(inrToCoins(100, config.coinsPerInr), config.coinName)}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
@@ -349,10 +359,10 @@ export function TelegramSimulator({
                   <span className="font-mono text-sky-300">{config.waitingPeriodText}</span>
                 </div>
                 <p className="pt-1 text-slate-300 text-xs">
-                  Zero-fee instant UPI deposits powered by FamGateway.
+                  Zero-fee instant UPI {config.coinName} deposits powered by FamGateway.
                 </p>
               </>,
-              `Active Admin Margin: +${config.marginPercent}% · Support: @${config.supportUsername}`,
+              `Active Margin: +${config.marginPercent}% · DM /update Ready · @${config.supportUsername}`,
             )}
 
             <div className="space-y-2">
@@ -372,7 +382,7 @@ export function TelegramSimulator({
               </div>
               <div className="flex gap-2">
                 <ColoredTgButton
-                  label="Add Funds (UPI)"
+                  label={`Add ${config.coinName} (UPI)`}
                   style="success"
                   iconSlot="wallet"
                   onClick={() => setScreen({ type: 'deposit_menu' })}
@@ -416,6 +426,7 @@ export function TelegramSimulator({
                       svc.providerRate,
                       config.marginPercent,
                       config.currencyMultiplier,
+                      config.coinsPerInr,
                     );
                     return (
                       <div key={svc.service} className="border-b border-slate-700/50 pb-1.5 last:border-0 last:pb-0">
@@ -423,7 +434,7 @@ export function TelegramSimulator({
                           #{svc.service} · {svc.name}
                         </div>
                         <div className="text-xs text-emerald-300 font-mono tabular-nums">
-                          {formatInr(price.sellingRateInr)} / 1,000 {svc.refill ? '· Refill' : ''}
+                          {formatCoins(price.sellingRateCoins, config.coinName)} / 1,000 {svc.refill ? '· Refill' : ''}
                         </div>
                       </div>
                     );
@@ -437,11 +448,12 @@ export function TelegramSimulator({
                     svc.providerRate,
                     config.marginPercent,
                     config.currencyMultiplier,
+                    config.coinsPerInr,
                   );
                   return (
                     <div key={svc.service} className="flex">
                       <ColoredTgButton
-                        label={`#${svc.service} · ${formatInr(price.sellingRateInr)}/1K · ${svc.platform}`}
+                        label={`#${svc.service} · ${formatCoins(price.sellingRateCoins, config.coinName)}/1K · ${svc.platform}`}
                         style="success"
                         iconSlot="fire"
                         onClick={() => {
@@ -485,10 +497,10 @@ export function TelegramSimulator({
                     <strong className="text-white">{config.botName}</strong> knowledge center!
                   </p>
                   <p>
-                    <Tg3DEmoji slot="bolt" /> <strong className="text-white">Fast Setup:</strong> Add Funds (0% UPI fee) → Pick App &amp; Package → Paste Link → Relax.
+                    <Tg3DEmoji slot="wallet" /> <strong className="text-white">Live Rate:</strong> ₹100 = {formatCoins(inrToCoins(100, config.coinsPerInr), config.coinName)} (0% UPI fee).
                   </p>
                   <p>
-                    <Tg3DEmoji slot="star" /> <strong className="text-white">Refer &amp; VIP:</strong> Earn fractional ₹/ref + unlock automatic VIP discounts forever.
+                    <Tg3DEmoji slot="star" /> <strong className="text-white">Refer &amp; VIP:</strong> Earn +{config.referralCoins} {config.coinName}/ref + unlock automatic VIP discounts forever.
                   </p>
                   <p>
                     <Tg3DEmoji slot="support" /> <strong className="text-white">Official Desk:</strong> @{config.supportUsername}
@@ -500,12 +512,12 @@ export function TelegramSimulator({
             {screen.section === 'upi' &&
               renderQuotedBubble(
                 'wallet',
-                'Guide: Instant Zero-Fee UPI Deposit',
+                `Guide: Buy ${config.coinName} via Zero-Fee UPI`,
                 <div className="space-y-1.5 text-xs">
-                  <p><Tg3DEmoji slot="bolt" /> <strong className="text-white">Step 1:</strong> Tap Add Funds (UPI) &amp; pick a quick pack or custom amount (Min ₹{config.minDepositInr}).</p>
+                  <p><Tg3DEmoji slot="star" /> <strong className="text-white">Live Rate:</strong> ₹100 = {formatCoins(inrToCoins(100, config.coinsPerInr), config.coinName)}.</p>
+                  <p><Tg3DEmoji slot="bolt" /> <strong className="text-white">Step 1:</strong> Tap Add {config.coinName} (UPI) &amp; pick any pack or custom ₹ amount (Min ₹{config.minDepositInr}).</p>
                   <p><Tg3DEmoji slot="fire" /> <strong className="text-white">Step 2:</strong> Scan the QR in GPay, PhonePe, Paytm or tap the green Checkout button.</p>
-                  <p><Tg3DEmoji slot="clock" /> <strong className="text-white">Step 3:</strong> Live animated progress bar detects settlement automatically (0% fee).</p>
-                  <p><Tg3DEmoji slot="check" /> <strong className="text-white">Step 4:</strong> Receive instant wallet credit + official PNG Receipt &amp; A4 PDF Invoice.</p>
+                  <p><Tg3DEmoji slot="check" /> <strong className="text-white">Step 3:</strong> Receive instant {config.coinName} + official PNG Receipt &amp; A4 PDF Invoice.</p>
                 </div>,
               )}
 
@@ -526,11 +538,11 @@ export function TelegramSimulator({
                 'crown',
                 'Guide: Refer & Earn + VIP Auto-Discounts',
                 <div className="space-y-1.5 text-xs">
-                  <p><Tg3DEmoji slot="star" /> <strong className="text-white">Per-Referral Cash:</strong> Admin-editable fractional ₹ credit (e.g. ₹0.2, ₹0.3, ₹0.5, ₹1) per verified friend.</p>
+                  <p><Tg3DEmoji slot="star" /> <strong className="text-white">Per-Referral Reward:</strong> Earn Admin-editable <strong className="text-emerald-300">+{config.referralCoins} {config.coinName}</strong> per verified friend.</p>
                   <p><Tg3DEmoji slot="crown" /> <strong className="text-white">VIP Referral Limit:</strong> Cross the Admin-set referral limit (e.g. 10 refs) to unlock automatic <strong className="text-emerald-300">-5% OFF</strong> every order!</p>
                   <p><Tg3DEmoji slot="wallet" /> <strong className="text-white">Reseller Deposit Tier:</strong> Reach ₹1,000 total UPI deposits to unlock <strong className="text-emerald-300">-8% OFF</strong> forever!</p>
                 </div>,
-                'All thresholds and discount percentages are 100% live-editable in Admin -> Economy & Promos.',
+                'All thresholds, referral coins, and discount percentages are live-editable in Admin -> Economy & Promos.',
               )}
 
             {screen.section === 'refill' &&
@@ -539,7 +551,7 @@ export function TelegramSimulator({
                 'Guide: Refill & Refund Policy',
                 <div className="space-y-1.5 text-xs">
                   <p><Tg3DEmoji slot="bolt" /> <strong className="text-white">1-Tap Refill:</strong> On any completed refill-eligible order inside My Orders, tap Refill to alert our team immediately.</p>
-                  <p><Tg3DEmoji slot="wallet" /> <strong className="text-white">Instant Refund:</strong> Unfulfillable orders refund 100% straight back to your bot wallet.</p>
+                  <p><Tg3DEmoji slot="wallet" /> <strong className="text-white">Instant {config.coinName} Refund:</strong> Unfulfillable orders refund 100% of deducted {config.coinName} right back to your wallet.</p>
                   <p><Tg3DEmoji slot="support" /> <strong className="text-white">Escalation:</strong> Reach @{config.supportUsername} anytime.</p>
                 </div>,
               )}
@@ -691,6 +703,7 @@ export function TelegramSimulator({
                       svc.providerRate,
                       config.marginPercent,
                       config.currencyMultiplier,
+                      config.coinsPerInr,
                     );
                     return (
                       <div key={svc.service} className="border-b border-slate-700/50 pb-2 last:border-0 last:pb-0">
@@ -698,7 +711,7 @@ export function TelegramSimulator({
                           #{svc.service} · {svc.name}
                         </div>
                         <div className="text-xs text-emerald-300 font-mono tabular-nums mt-0.5">
-                          {formatInr(price.sellingRateInr)} / 1,000 · Min {svc.min.toLocaleString('en-IN')}
+                          {formatCoins(price.sellingRateCoins, config.coinName)} / 1,000 · Min {svc.min.toLocaleString('en-IN')}
                         </div>
                       </div>
                     );
@@ -713,11 +726,12 @@ export function TelegramSimulator({
                     svc.providerRate,
                     config.marginPercent,
                     config.currencyMultiplier,
+                    config.coinsPerInr,
                   );
                   return (
                     <div key={svc.service} className="flex">
                       <ColoredTgButton
-                        label={`#${svc.service} · ${formatInr(price.sellingRateInr)}/1K`}
+                        label={`#${svc.service} · ${formatCoins(price.sellingRateCoins, config.coinName)}/1K`}
                         style="success"
                         iconSlot="bolt"
                         onClick={() => {
@@ -754,6 +768,7 @@ export function TelegramSimulator({
             svc.providerRate,
             config.marginPercent,
             config.currencyMultiplier,
+            config.coinsPerInr,
           );
           return (
             <>
@@ -765,7 +780,9 @@ export function TelegramSimulator({
                   <div className="grid grid-cols-2 gap-1.5 pt-1 text-xs font-mono tabular-nums">
                     <div>
                       <span className="text-slate-400">Rate / 1K: </span>
-                      <span className="text-emerald-300">{formatInr(price.sellingRateInr)}</span>
+                      <span className="text-emerald-300">
+                        {formatCoins(price.sellingRateCoins, config.coinName)}
+                      </span>
                     </div>
                     <div>
                       <span className="text-slate-400">Refill: </span>
@@ -828,6 +845,7 @@ export function TelegramSimulator({
             config.marginPercent,
             qtyNum,
             config.currencyMultiplier,
+            config.coinsPerInr,
           );
           return (
             <>
@@ -839,12 +857,12 @@ export function TelegramSimulator({
                   <div className="flex justify-between text-xs font-mono tabular-nums pt-1">
                     <span className="text-slate-400">Payable Total</span>
                     <span className="text-emerald-300 font-semibold">
-                      {formatInr(total.chargedAmount)}
+                      {formatCoins(total.chargedCoins, config.coinName)}
                     </span>
                   </div>
                   <div className="flex justify-between text-xs font-mono tabular-nums">
                     <span className="text-slate-400">Your Wallet</span>
-                    <span className="text-white">{formatInr(walletBalance)}</span>
+                    <span className="text-white">{formatCoins(walletBalance, config.coinName)}</span>
                   </div>
                 </>,
               )}
@@ -901,7 +919,7 @@ export function TelegramSimulator({
                     className="flex-1 min-h-[40px] px-3 py-2 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Send className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Confirm &amp; Pay {formatInr(total.chargedAmount)}</span>
+                    <span>Confirm &amp; Pay {formatCoins(total.chargedCoins, config.coinName)}</span>
                   </button>
                   <ColoredTgButton
                     label="Cancel"
@@ -930,11 +948,11 @@ export function TelegramSimulator({
                   </div>
                   <div>
                     <span className="text-slate-400">Deducted: </span>
-                    <span className="text-emerald-300">{formatInr(screen.order.chargedAmount)}</span>
+                    <span className="text-emerald-300">{formatCoins(screen.order.chargedCoins, config.coinName)}</span>
                   </div>
                   <div>
                     <span className="text-slate-400">Remaining Balance: </span>
-                    <span className="text-white">{formatInr(walletBalance)}</span>
+                    <span className="text-white">{formatCoins(walletBalance, config.coinName)}</span>
                   </div>
                   <div>
                     <span className="text-slate-400">Waiting Period: </span>
@@ -964,53 +982,67 @@ export function TelegramSimulator({
           </>
         )}
 
-        {/* SCREEN: FAMGATEWAY DEPOSIT MENU */}
+        {/* SCREEN: FAMGATEWAY DEPOSIT PACK LIST */}
         {screen.type === 'deposit_menu' && (
           <>
             {renderQuotedBubble(
               'wallet',
-              'Add Funds via FamGateway UPI',
+              `Buy ${config.coinName} — Zero-Fee UPI`,
               <>
                 <div className="flex justify-between text-xs font-mono tabular-nums">
                   <span className="text-slate-300">Current Balance</span>
-                  <span className="text-emerald-300 font-semibold">{formatInr(walletBalance)}</span>
+                  <span className="text-emerald-300 font-semibold">
+                    {formatCoins(walletBalance, config.coinName)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-xs font-mono tabular-nums">
+                  <span className="text-slate-300">Live Rate</span>
+                  <span className="text-amber-300 font-semibold">
+                    ₹100 = {formatCoins(inrToCoins(100, config.coinsPerInr), config.coinName)}
+                  </span>
                 </div>
                 <p className="text-xs text-slate-200 pt-1">
-                  0% Transaction Fee · Non-custodial UPI QR · Auto-verifies in 3–5 seconds.
+                  0% UPI Fee · Instant {config.coinName} credit + Official PNG &amp; PDF Invoice.
                 </p>
               </>,
             )}
-            <div className="grid grid-cols-2 gap-2">
+            <div className="space-y-1.5" data-testid="sim-deposit-packs">
               {config.quickDepositAmounts.map((amt) => (
-                <ColoredTgButton
-                  key={amt}
-                  label={`Pay ₹${amt}`}
-                  style="success"
-                  iconSlot="wallet"
-                  onClick={() => handleStartDeposit(amt)}
-                />
+                <div key={amt} className="flex">
+                  <ColoredTgButton
+                    label={`₹${amt}  →  ${formatCoins(inrToCoins(amt, config.coinsPerInr), config.coinName)}`}
+                    style="success"
+                    iconSlot="wallet"
+                    onClick={() => handleStartDeposit(amt)}
+                  />
+                </div>
               ))}
             </div>
-            <div className="flex gap-2 bg-[#17212B] p-2 rounded-xl border border-slate-700/60">
-              <label htmlFor="sim-custom-deposit" className="sr-only">
-                Custom Deposit Amount in INR
-              </label>
-              <input
-                id="sim-custom-deposit"
-                type="number"
-                min={config.minDepositInr}
-                value={customDeposit}
-                onChange={(e) => setCustomDeposit(e.target.value)}
-                className="flex-1 px-3 py-1.5 rounded-lg bg-[#0E1621] border border-slate-700 text-xs text-white font-mono tabular-nums"
-                placeholder="Amount (₹)"
-              />
-              <button
-                type="button"
-                onClick={() => handleStartDeposit(Number(customDeposit))}
-                className="px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
-              >
-                Generate QR
-              </button>
+            <div className="bg-[#17212B] p-2.5 rounded-xl border border-slate-700/60 space-y-1.5">
+              <div className="flex gap-2">
+                <label htmlFor="sim-custom-deposit" className="sr-only">
+                  Custom Deposit Amount in INR
+                </label>
+                <input
+                  id="sim-custom-deposit"
+                  type="number"
+                  min={config.minDepositInr}
+                  value={customDeposit}
+                  onChange={(e) => setCustomDeposit(e.target.value)}
+                  className="flex-1 px-3 py-1.5 rounded-lg bg-[#0E1621] border border-slate-700 text-xs text-white font-mono tabular-nums"
+                  placeholder="Custom ₹"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleStartDeposit(Number(customDeposit))}
+                  className="px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  Generate QR
+                </button>
+              </div>
+              <div className="text-[11px] font-mono text-emerald-300 tabular-nums px-1">
+                Custom Preview: ₹{Number(customDeposit) || 0} → +{formatCoins(inrToCoins(Number(customDeposit) || 0, config.coinsPerInr), config.coinName)}
+              </div>
             </div>
             <div className="flex">
               <ColoredTgButton
@@ -1027,6 +1059,7 @@ export function TelegramSimulator({
         {screen.type === 'deposit_qr' && (() => {
           const animBar = '▰'.repeat(scanTick) + '▱'.repeat(10 - scanTick);
           const stageTxt = PAYMENT_STAGES[(scanTick - 1) % PAYMENT_STAGES.length];
+          const expectedCoins = inrToCoins(screen.amount, config.coinsPerInr);
           return (
             <>
               {!screen.settled ? (
@@ -1038,6 +1071,12 @@ export function TelegramSimulator({
                       <span>Scan &amp; Pay {formatInr(screen.amount)} (0% Fee)</span>
                     </div>
                     <div className="bg-[#1E3144]/90 rounded-lg px-3 py-2.5 border border-sky-400/25 text-xs space-y-1 font-mono tabular-nums">
+                      <div>
+                        <span className="text-slate-400">You Receive: </span>
+                        <span className="text-emerald-300 font-semibold">
+                          +{formatCoins(expectedCoins, config.coinName)}
+                        </span>
+                      </div>
                       <div>
                         <span className="text-slate-400">Order ID: </span>
                         <span className="text-white">{screen.orderId}</span>
@@ -1111,18 +1150,20 @@ export function TelegramSimulator({
                       </div>
                     </div>
                     <div className="p-3.5 space-y-2.5">
-                      <div className="bg-[#064E3B] border border-emerald-500/70 rounded-lg px-3 py-2 flex items-center justify-between">
+                      <div className="bg-[#064E3B] border border-emerald-500/70 rounded-lg px-3 py-2 flex items-center justify-between gap-2">
                         <div>
                           <div className="text-[10px] font-semibold text-emerald-300">
-                            STATUS: VERIFIED &amp; CREDITED
+                            VERIFIED &amp; CREDITED (PAID {formatInr(screen.amount)})
                           </div>
-                          <div className="text-lg font-bold text-white font-mono tabular-nums">
-                            {formatInr(screen.amount)}/-
+                          <div className="text-base font-bold text-white font-mono tabular-nums">
+                            +{formatCoins(expectedCoins, config.coinName)}
                           </div>
                         </div>
                         <div className="text-right font-mono text-xs tabular-nums">
                           <div className="text-[10px] text-emerald-200">Updated Wallet</div>
-                          <div className="text-emerald-300 font-semibold">{formatInr(walletBalance)}</div>
+                          <div className="text-emerald-300 font-semibold">
+                            {formatCoins(walletBalance, config.coinName)}
+                          </div>
                         </div>
                       </div>
                       <div className="text-[11px] font-mono tabular-nums space-y-1 text-slate-300">
@@ -1196,7 +1237,7 @@ export function TelegramSimulator({
                         </div>
                         <div className="text-slate-300 truncate">{o.serviceName}</div>
                         <div className="text-slate-400 font-mono tabular-nums">
-                          Qty {o.quantity.toLocaleString('en-IN')} · {formatInr(o.chargedAmount)}
+                          Qty {o.quantity.toLocaleString('en-IN')} · {formatCoins(o.chargedCoins, config.coinName)}
                         </div>
                         <div className="flex gap-1.5 pt-0.5">
                           {matchedSvc && (
@@ -1259,6 +1300,12 @@ export function TelegramSimulator({
               <>
                 <div className="text-xs font-mono tabular-nums space-y-1">
                   <div>
+                    <span className="text-slate-400">Credit Rate: </span>
+                    <span className="text-amber-300 font-semibold">
+                      ₹100 = {formatCoins(inrToCoins(100, config.coinsPerInr), config.coinName)}
+                    </span>
+                  </div>
+                  <div>
                     <span className="text-slate-400">Profit Margin: </span>
                     <span className="text-emerald-300 font-semibold">+{config.marginPercent}%</span>
                   </div>
@@ -1278,7 +1325,7 @@ export function TelegramSimulator({
                   </div>
                 </div>
                 <p className="text-xs text-slate-300 pt-1">
-                  Quick-test live margin changes below — all catalog rates update immediately.
+                  Quick-test live margin changes below — all {config.coinName} rates update immediately.
                 </p>
               </>,
             )}
@@ -1329,7 +1376,7 @@ export function TelegramSimulator({
                       </div>
                       <div className="text-slate-300 truncate">{o.link}</div>
                       <div className="font-mono tabular-nums text-emerald-300">
-                        Paid {formatInr(o.chargedAmount)} · Cost {formatInr(o.providerCost)} · Profit{' '}
+                        Paid {formatCoins(o.chargedCoins, config.coinName)} · Cost {formatInr(o.providerCost)} · Profit{' '}
                         {formatInr(o.profit)}
                       </div>
                       <div className="flex gap-2 pt-1">

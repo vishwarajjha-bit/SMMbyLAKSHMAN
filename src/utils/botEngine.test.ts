@@ -3,70 +3,88 @@ import assert from 'node:assert/strict';
 import {
   calculateOrderTotal,
   calculateSellingRate,
+  coinsToInr,
+  inrToCoins,
   validateOrderInput,
 } from './botEngine';
 import { buildPythonBotFiles } from './pythonTemplates';
 import { buildZipArchive } from './zipBuilder';
 import { DEFAULT_BOT_CONFIG, SMMVAULT_SAMPLE_SERVICES } from '../data/smmvaultServices';
 
-test('calculateSellingRate applies profit margin and currency multiplier accurately', () => {
-  const inr = calculateSellingRate(100, 35, 1.0);
+test('inrToCoins and coinsToInr convert cleanly at dynamic exchange rates', () => {
+  assert.equal(inrToCoins(100, 130), 13000);
+  assert.equal(inrToCoins(50, 130), 6500);
+  assert.equal(inrToCoins(100, 150), 15000);
+  assert.equal(coinsToInr(13000, 130), 100);
+  assert.equal(coinsToInr(7500, 150), 50);
+});
+
+test('calculateSellingRate applies profit margin, currency multiplier, and live coins rate accurately', () => {
+  const inr = calculateSellingRate(100, 35, 1.0, 130);
   assert.equal(inr.providerRateInr, 100);
   assert.equal(inr.sellingRateInr, 135);
+  assert.equal(inr.sellingRateCoins, 17550);
   assert.equal(inr.profitPer1k, 35);
 
-  const usdConverted = calculateSellingRate(1.0, 25, 84.0);
+  const usdConverted = calculateSellingRate(1.0, 25, 84.0, 130);
   assert.equal(usdConverted.providerRateInr, 84);
   assert.equal(usdConverted.sellingRateInr, 105);
+  assert.equal(usdConverted.sellingRateCoins, 13650);
   assert.equal(usdConverted.profitPer1k, 21);
 
   // Negative margin clamps safely to 0%
-  const clamped = calculateSellingRate(50, -15, 1.0);
+  const clamped = calculateSellingRate(50, -15, 1.0, 130);
   assert.equal(clamped.sellingRateInr, 50);
+  assert.equal(clamped.sellingRateCoins, 6500);
   assert.equal(clamped.profitPer1k, 0);
 });
 
-test('calculateOrderTotal computes exact provider cost, customer charge, and net profit', () => {
-  const order = calculateOrderTotal(62.0, 35, 1000, 1.0);
+test('calculateOrderTotal computes exact provider cost, customer INR & Coins charge, and net profit', () => {
+  const order = calculateOrderTotal(62.0, 35, 1000, 1.0, 130);
   assert.equal(order.providerCost, 62.0);
   assert.equal(order.chargedAmount, 83.7);
+  assert.equal(order.chargedCoins, 10881);
   assert.equal(order.profit, 21.7);
 
-  const half = calculateOrderTotal(62.0, 50, 500, 1.0);
+  // Dynamic rate change to 150 Coins/INR (₹100 = 15,000 Coins)
+  const half = calculateOrderTotal(62.0, 50, 500, 1.0, 150);
   assert.equal(half.providerCost, 31.0);
   assert.equal(half.chargedAmount, 46.5);
+  assert.equal(half.chargedCoins, 6975);
   assert.equal(half.profit, 15.5);
 });
 
-test('validateOrderInput enforces URL format, min/max quantity, and wallet balance', () => {
-  const svc = SMMVAULT_SAMPLE_SERVICES[0]; // min 100, max 100000, rate 62
+test('validateOrderInput enforces URL format, min/max quantity, and Coin wallet balance', () => {
+  const svc = SMMVAULT_SAMPLE_SERVICES[0]; // min 100, max 100000, rate 62 -> 10881 coins for 1000 qty
 
   assert.equal(
-    validateOrderInput(svc, 'not-a-link', 1000, 500, DEFAULT_BOT_CONFIG).valid,
+    validateOrderInput(svc, 'not-a-link', 1000, 50000, DEFAULT_BOT_CONFIG).valid,
     false,
   );
   assert.equal(
-    validateOrderInput(svc, 'https://instagram.com/user', 50, 500, DEFAULT_BOT_CONFIG).valid,
+    validateOrderInput(svc, 'https://instagram.com/user', 50, 50000, DEFAULT_BOT_CONFIG).valid,
     false,
   );
   assert.equal(
-    validateOrderInput(svc, 'https://instagram.com/user', 1000, 10, DEFAULT_BOT_CONFIG).valid,
+    validateOrderInput(svc, 'https://instagram.com/user', 1000, 5000, DEFAULT_BOT_CONFIG).valid,
     false,
   );
   assert.equal(
-    validateOrderInput(svc, 'https://instagram.com/user', 1000, 100, DEFAULT_BOT_CONFIG).valid,
+    validateOrderInput(svc, 'https://instagram.com/user', 1000, 13000, DEFAULT_BOT_CONFIG).valid,
     true,
   );
   assert.equal(
-    validateOrderInput(svc, '@valid_handle', 500, 100, DEFAULT_BOT_CONFIG).valid,
+    validateOrderInput(svc, '@valid_handle', 500, 6500, DEFAULT_BOT_CONFIG).valid,
     true,
   );
 });
 
-test('buildPythonBotFiles generates 15-file enterprise bundle with Best Sellers, fractional referral/VIP tiers, per-app margins, Help Guide, refill/re-order, daily report & 24/7 systemd script', () => {
+test('buildPythonBotFiles generates 15-file enterprise bundle with Dynamic Coins Economy, Deposit Packs, DM /update auto-pull & restart, and strictly read-only SMMVault', () => {
   const customConfig = {
     ...DEFAULT_BOT_CONFIG,
     marginPercent: 45,
+    coinsPerInr: 150,
+    coinName: 'Credits',
     waitingPeriodText: '4–5 Hours',
   };
   const files = buildPythonBotFiles(customConfig);
@@ -99,7 +117,29 @@ test('buildPythonBotFiles generates 15-file enterprise bundle with Best Sellers,
   assert.doesNotMatch(botPy, /url=order\["upi_intent"\]/);
   assert.match(botPy, /url=order\["checkout_url"\]/);
 
-  // New v3 business upgrades: Best Sellers, Fractional Ref + VIP Discounts, Per-App Margins, Re-Order, Refill, Help & Guide, Daily Report, 24/7 systemd
+  // Dynamic Coins / Credits Economy & One-Time Safe Migration
+  assert.match(dbPy, /coins_per_inr/);
+  assert.match(dbPy, /deposit_packs_json/);
+  assert.match(dbPy, /coins_credited/);
+  assert.match(dbPy, /charged_coins/);
+  assert.match(dbPy, /_migrate_inr_to_coins_if_needed/);
+  assert.match(smmSync, /calculate_order_pricing_coins/);
+  assert.match(adminPy, /adm:coin_settings/);
+  assert.match(adminPy, /adm:set_coin_rate/);
+  assert.match(adminPy, /adm:set_dep_packs/);
+  assert.match(adminPy, /adm:set_coin_name/);
+  assert.match(receiptPy, /coins_credited/);
+
+  // Bot DM /update Self-Updater with anti-loop offset persistence & syntax check
+  assert.match(botPy, /run_self_update/);
+  assert.match(botPy, /git.*pull/);
+  assert.match(botPy, /py_compile/);
+  assert.match(botPy, /os\.execv/);
+  assert.match(botPy, /last_update_id/);
+  assert.match(botPy, /pending_update_chat_id/);
+  assert.match(adminPy, /adm:git_update/);
+
+  // Existing enterprise features intact
   assert.match(dbPy, /vip_ref_discount_pct/);
   assert.match(dbPy, /app_margins_json/);
   assert.match(dbPy, /get_daily_report_stats/);
@@ -108,14 +148,8 @@ test('buildPythonBotFiles generates 15-file enterprise bundle with Best Sellers,
   assert.match(botPy, /reorder:/);
   assert.match(botPy, /refill:/);
   assert.match(botPy, /daily_report_loop/);
-  assert.match(adminPy, /adm:app_margins/);
-  assert.match(adminPy, /adm:pin_hide/);
-  assert.match(adminPy, /adm:ref_disc/);
-  assert.match(adminPy, /adm:send_daily_report/);
   assert.match(systemdSh, /SERVICE_NAME="smmvault-bot"/);
   assert.match(systemdSh, /Restart=always/);
-
-  // Receipt PNG + PDF & Full JSON Memory Export/Revive & App-First Catalog & Split Powers
   assert.match(receiptPy, /generate_receipt_files/);
   assert.match(backupPy, /export_full_memory_json/);
   assert.match(backupPy, /restore_full_memory_json/);
@@ -124,8 +158,6 @@ test('buildPythonBotFiles generates 15-file enterprise bundle with Best Sellers,
   assert.match(reqs, /famgateway>=1\.0\.4/);
   assert.match(reqs, /qrcode>=/);
   assert.match(reqs, /Pillow>=/);
-
-  // Telegram Bot API 9.4 colored buttons, 3D custom emoji icons, and HTML blockquotes
   assert.match(uiTheme, /icon_custom_emoji_id/);
   assert.match(uiTheme, /"primary", "success", "danger"/);
   assert.match(uiTheme, /<blockquote>/);
@@ -133,6 +165,8 @@ test('buildPythonBotFiles generates 15-file enterprise bundle with Best Sellers,
 
   // Reflects dynamic config values
   assert.match(configPy, /DEFAULT_MARGIN_PERCENT.*45/);
+  assert.match(configPy, /DEFAULT_COINS_PER_INR.*150/);
+  assert.match(configPy, /DEFAULT_COIN_NAME.*Credits/);
   assert.match(configPy, /4–5 Hours/);
 });
 

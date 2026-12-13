@@ -17,7 +17,12 @@ import type {
   SmmService,
 } from './types/bot';
 import { DEFAULT_BOT_CONFIG, SMMVAULT_SAMPLE_SERVICES } from './data/smmvaultServices';
-import { calculateOrderTotal, formatInr, roundInr } from './utils/botEngine';
+import {
+  calculateOrderTotal,
+  formatCoins,
+  inrToCoins,
+  roundInr,
+} from './utils/botEngine';
 import { buildPythonBotFiles } from './utils/pythonTemplates';
 import { buildZipArchive } from './utils/zipBuilder';
 import { TelegramSimulator } from './components/TelegramSimulator';
@@ -27,7 +32,7 @@ import { PythonCodeView } from './components/PythonCodeView';
 
 type TabKey = 'simulator' | 'catalog' | 'queue' | 'code';
 
-const STORAGE_KEY = 'smmvault_bot_studio_config_v1';
+const STORAGE_KEY = 'smmvault_bot_studio_config_v2';
 
 const INITIAL_DEPOSITS: SimulatedDeposit[] = [
   {
@@ -35,6 +40,7 @@ const INITIAL_DEPOSITS: SimulatedDeposit[] = [
     userId: 58921044,
     userName: 'Aarav Sharma',
     amount: 250,
+    coinsCredited: 32500,
     utr: '428712345678',
     status: 'success',
     createdAt: 'Today, 14:18',
@@ -53,6 +59,7 @@ const INITIAL_ORDERS: SimulatedOrder[] = [
     quantity: 1000,
     providerCost: 62.0,
     chargedAmount: 83.7,
+    chargedCoins: 10881,
     profit: 21.7,
     status: 'pending',
     waitingPeriod: '4–5 Hours',
@@ -69,6 +76,7 @@ const INITIAL_ORDERS: SimulatedOrder[] = [
     quantity: 1000,
     providerCost: 58.0,
     chargedAmount: 78.3,
+    chargedCoins: 10179,
     profit: 20.3,
     status: 'completed',
     waitingPeriod: '4–5 Hours',
@@ -105,7 +113,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('simulator');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [config, setConfig] = useState<BotConfig>(loadSavedConfig);
-  const [walletBalance, setWalletBalance] = useState<number>(250);
+  const [walletBalance, setWalletBalance] = useState<number>(32500);
   const [orders, setOrders] = useState<SimulatedOrder[]>(INITIAL_ORDERS);
   const [deposits, setDeposits] = useState<SimulatedDeposit[]>(INITIAL_DEPOSITS);
   const [focusedServiceId, setFocusedServiceId] = useState<number | null>(null);
@@ -128,13 +136,15 @@ export default function App() {
   };
 
   const handleDepositCompleted = (amount: number, orderId: string, utr: string) => {
-    setWalletBalance((prev) => roundInr(prev + amount));
+    const coinsCredited = inrToCoins(amount, config.coinsPerInr);
+    setWalletBalance((prev) => roundInr(prev + coinsCredited));
     setDeposits((prev) => [
       {
         orderId,
         userId: 58921044,
         userName: 'Aarav Sharma',
         amount: roundInr(amount),
+        coinsCredited,
         utr,
         status: 'success',
         createdAt: 'Just now',
@@ -153,11 +163,12 @@ export default function App() {
       config.marginPercent,
       quantity,
       config.currencyMultiplier,
+      config.coinsPerInr,
     );
-    if (pricing.chargedAmount > walletBalance) {
+    if (pricing.chargedCoins > walletBalance) {
       return {
         ok: false,
-        error: `Insufficient wallet balance. Need ${formatInr(pricing.chargedAmount - walletBalance)} more.`,
+        error: `Insufficient ${config.coinName} balance. Need ${formatCoins(pricing.chargedCoins - walletBalance, config.coinName)} more.`,
       };
     }
 
@@ -173,13 +184,14 @@ export default function App() {
       quantity,
       providerCost: pricing.providerCost,
       chargedAmount: pricing.chargedAmount,
+      chargedCoins: pricing.chargedCoins,
       profit: pricing.profit,
       status: 'pending',
       waitingPeriod: config.waitingPeriodText,
       createdAt: 'Just now',
     };
 
-    setWalletBalance((prev) => roundInr(Math.max(0, prev - pricing.chargedAmount)));
+    setWalletBalance((prev) => roundInr(Math.max(0, prev - pricing.chargedCoins)));
     setOrders((prev) => [newOrder, ...prev]);
     return { ok: true, order: newOrder };
   };
@@ -190,7 +202,7 @@ export default function App() {
         if (order.id !== orderId) return order;
         if (order.status === 'completed' || order.status === 'refunded') return order;
         if (newStatus === 'refunded') {
-          setWalletBalance((bal) => roundInr(bal + order.chargedAmount));
+          setWalletBalance((bal) => roundInr(bal + order.chargedCoins));
         }
         return { ...order, status: newStatus };
       }),
@@ -478,6 +490,45 @@ export default function App() {
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
                       />
                     </div>
+                    <div className="sm:col-span-2 pt-1 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <label htmlFor="quick-coins-100" className="text-xs font-medium text-slate-700">
+                            {config.coinName} per ₹100
+                          </label>
+                          <span className="font-mono text-xs font-semibold text-emerald-700 tabular-nums">
+                            1 ₹ = {config.coinsPerInr} {config.coinName}
+                          </span>
+                        </div>
+                        <input
+                          id="quick-coins-100"
+                          type="number"
+                          min={100}
+                          step={500}
+                          value={Math.round(config.coinsPerInr * 100)}
+                          onChange={(e) => {
+                            const per100 = Math.max(100, Number(e.target.value) || 100);
+                            handleChangeConfig({ coinsPerInr: roundInr(per100 / 100) });
+                          }}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="quick-coin-name" className="block text-xs font-medium text-slate-700 mb-1.5">
+                          Credit Currency Label
+                        </label>
+                        <input
+                          id="quick-coin-name"
+                          type="text"
+                          value={config.coinName}
+                          onChange={(e) =>
+                            handleChangeConfig({ coinName: e.target.value.trim() || 'Coins' })
+                          }
+                          placeholder="Coins"
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                      </div>
+                    </div>
                   </div>
                 </section>
 
@@ -490,10 +541,10 @@ export default function App() {
                   <ol className="divide-y divide-slate-100 text-sm">
                     <li className="py-3 first:pt-0">
                       <div className="font-semibold text-slate-900">
-                        01. App-First Catalog, Best Sellers &amp; Per-App Profit Margins
+                        01. Dynamic {config.coinName} Economy (₹100 = {inrToCoins(100, config.coinsPerInr).toLocaleString('en-IN')} {config.coinName})
                       </div>
                       <p className="text-slate-600 text-xs mt-1 leading-relaxed">
-                        Read-only sync from <span className="font-mono text-slate-800">smmvault.in/api/v2</span> (<span className="font-mono text-slate-800">action=services</span> only) auto-grouped by Social App → Sub-Service, plus Admin-pinned <strong>Best Sellers</strong>, <strong>Hide Services</strong>, and custom <strong>Per-App Margins</strong>.
+                        Deposit screen displays live pack buttons (₹50 → {inrToCoins(50, config.coinsPerInr).toLocaleString('en-IN')} {config.coinName}, ₹100 → {inrToCoins(100, config.coinsPerInr).toLocaleString('en-IN')} {config.coinName}, etc.). Admin edits credit rate &amp; packs anytime, and every service charge recalculates automatically from live <strong>Credit Rate + Margin % + VIP Discount</strong>.
                       </p>
                     </li>
                     <li className="py-3">
@@ -501,23 +552,23 @@ export default function App() {
                         02. Zero-Fee UPI Progress Bar + Official PNG &amp; PDF Invoices
                       </div>
                       <p className="text-slate-600 text-xs mt-1 leading-relaxed">
-                        Generates local crisp UPI QRs via <span className="font-mono text-slate-800">famgateway</span> + <span className="font-mono text-slate-800">qrcode</span>, animates a live payment scanning progress bar beneath the QR, and sends a dark-navy PNG receipt + A4 PDF invoice automatically.
+                        Generates local crisp UPI QRs via <span className="font-mono text-slate-800">famgateway</span> + <span className="font-mono text-slate-800">qrcode</span>, animates a live payment scanning progress bar beneath the QR, and sends a dark-navy PNG receipt + A4 PDF invoice showing both <strong>+{config.coinName}</strong> and <strong>₹ Paid</strong>.
                       </p>
                     </li>
                     <li className="py-3">
                       <div className="font-semibold text-slate-900">
-                        03. Fractional Referral ₹, Auto VIP Discounts &amp; 1-Tap Re-Order / Refill
+                        03. {config.coinName} Referrals, Auto VIP Discounts &amp; 1-Tap Re-Order / Refill
                       </div>
                       <p className="text-slate-600 text-xs mt-1 leading-relaxed">
-                        Admin sets exact fractional ₹/referral (e.g. ₹0.2, ₹0.3, ₹1), VIP Referral Limit + Discount %, and Reseller Deposit Tier %. Users enjoy a multi-tab quoted <strong>Help &amp; Guide</strong>, 1-tap <strong>Re-Order</strong>, and 1-tap <strong>Refill Requests</strong>.
+                        Admin sets exact {config.coinName}/referral (default {config.referralCoins}), VIP Referral Limit + Discount %, and Reseller Deposit Tier %. Users enjoy a multi-tab quoted <strong>Help &amp; Guide</strong>, 1-tap <strong>Re-Order</strong>, and 1-tap <strong>Refill Requests</strong>.
                       </p>
                     </li>
                     <li className="py-3 last:pb-0">
                       <div className="font-semibold text-slate-900">
-                        04. 11:59 PM IST Profit Report, Memory Revive &amp; 24/7 EC2 Service
+                        04. Bot DM <span className="font-mono text-blue-700">/update</span> Auto Git-Pull &amp; Restart + 11:59 PM IST Profit Report
                       </div>
                       <p className="text-slate-600 text-xs mt-1 leading-relaxed">
-                        Posts automated daily profit summaries to your Log Channel, includes 12 Split Admin Powers + full <span className="font-mono text-slate-800">.json</span> Memory Export/Revive, and ships with <span className="font-mono text-slate-800">install_service.sh</span> for 24/7 EC2 auto-restart.
+                        After pushing code to GitHub, Super Owner simply sends <span className="font-mono text-slate-800">/update</span> in the bot DM — it runs <span className="font-mono text-slate-800">git pull</span>, syncs requirements, checks Python syntax, and restarts cleanly in place without SSH!
                       </p>
                     </li>
                   </ol>
@@ -564,6 +615,7 @@ export default function App() {
 
           {activeTab === 'queue' && (
             <AdminQueueView
+              coinName={config.coinName}
               orders={orders}
               deposits={deposits}
               onUpdateOrderStatus={handleUpdateOrderStatus}

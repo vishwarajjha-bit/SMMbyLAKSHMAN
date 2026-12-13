@@ -37,6 +37,9 @@ BOT_NAME=${pyStr(config.botName)}
 SUPPORT_USERNAME=${pyStr(config.supportUsername.replace(/^@/, ''))}
 DEFAULT_MARGIN_PERCENT="${config.marginPercent}"
 DEFAULT_CURRENCY_MULTIPLIER="${config.currencyMultiplier}"
+DEFAULT_COINS_PER_INR="${config.coinsPerInr}"
+DEFAULT_COIN_NAME=${pyStr(config.coinName)}
+DEFAULT_REFERRAL_COINS="${config.referralCoins}"
 DEFAULT_WAITING_PERIOD=${pyStr(config.waitingPeriodText)}
 MIN_DEPOSIT_INR="${config.minDepositInr}"
 SECRET_ADMIN_CODE="7872"
@@ -79,6 +82,15 @@ def fmt_num(val: float) -> int | float:
         return 0
 
 
+def fmt_coins(val: float, coin_name: str = "Coins") -> str:
+    try:
+        rval = round(float(val), 2)
+        num_str = f"{int(rval):,}" if rval == int(rval) else f"{rval:,.2f}"
+        return f"{num_str} {coin_name}"
+    except Exception:
+        return f"0 {coin_name}"
+
+
 BOT_TOKEN: str = os.getenv("BOT_TOKEN", "").strip()
 
 _raw_owner = os.getenv("SUPER_OWNER_ID") or os.getenv("ADMIN_IDS", "${config.adminTelegramId || '123456789'}").split(",")[0]
@@ -97,9 +109,12 @@ FAMGATEWAY_API_KEY: str = os.getenv("FAMGATEWAY_API_KEY", "").strip()
 
 DEFAULT_MARGIN_PERCENT: float = float(os.getenv("DEFAULT_MARGIN_PERCENT", "${config.marginPercent}"))
 DEFAULT_CURRENCY_MULTIPLIER: float = float(os.getenv("DEFAULT_CURRENCY_MULTIPLIER", "${config.currencyMultiplier}"))
+DEFAULT_COINS_PER_INR: float = float(os.getenv("DEFAULT_COINS_PER_INR", "${config.coinsPerInr}"))
+DEFAULT_COIN_NAME: str = os.getenv("DEFAULT_COIN_NAME", ${pyStr(config.coinName)}).strip() or "Coins"
+DEFAULT_REFERRAL_COINS: float = float(os.getenv("DEFAULT_REFERRAL_COINS", "${config.referralCoins}"))
 DEFAULT_WAITING_PERIOD: str = os.getenv("DEFAULT_WAITING_PERIOD", ${pyStr(config.waitingPeriodText)}).strip()
 MIN_DEPOSIT_INR: float = float(os.getenv("MIN_DEPOSIT_INR", "${config.minDepositInr}"))
-QUICK_DEPOSIT_AMOUNTS: list[int] = ${JSON.stringify(config.quickDepositAmounts)}
+QUICK_DEPOSIT_AMOUNTS: list[int] = ${JSON.stringify(config.quickDepositAmounts.includes(1000) ? config.quickDepositAmounts : [...config.quickDepositAmounts, 1000])}
 SECRET_ADMIN_CODE: str = os.getenv("SECRET_ADMIN_CODE", "7872").strip()
 
 DB_PATH: str = os.getenv("DB_PATH", "smm_bot.db").strip()
@@ -821,8 +836,10 @@ class Database:
             "ALTER TABLE deposits ADD COLUMN chat_id INTEGER DEFAULT 0",
             "ALTER TABLE deposits ADD COLUMN qr_msg_id INTEGER DEFAULT 0",
             "ALTER TABLE deposits ADD COLUMN status_msg_id INTEGER DEFAULT 0",
+            "ALTER TABLE deposits ADD COLUMN coins_credited REAL DEFAULT 0.0",
             "ALTER TABLE orders ADD COLUMN refill_requested_at TEXT DEFAULT ''",
             "ALTER TABLE orders ADD COLUMN refill_eligible INTEGER DEFAULT 0",
+            "ALTER TABLE orders ADD COLUMN charged_coins REAL DEFAULT 0.0",
         ]
         for sql in migrations:
             try:
@@ -836,11 +853,14 @@ class Database:
             "service_stopped": "0",
             "margin_percent": str(config.DEFAULT_MARGIN_PERCENT),
             "currency_multiplier": str(config.DEFAULT_CURRENCY_MULTIPLIER),
+            "coins_per_inr": str(config.DEFAULT_COINS_PER_INR),
+            "coin_name": config.DEFAULT_COIN_NAME,
+            "deposit_packs_json": json.dumps(config.QUICK_DEPOSIT_AMOUNTS),
             "waiting_period": config.DEFAULT_WAITING_PERIOD,
             "welcome_bonus": "0.0",
             "bonus_enabled": "0",
             "referral_enabled": "1",
-            "ref_bonus": "0.5",
+            "ref_bonus": str(config.DEFAULT_REFERRAL_COINS),
             "vip_ref_target": "10",
             "vip_ref_discount_pct": "5.0",
             "vip_deposit_target": "1000.0",
@@ -849,6 +869,9 @@ class Database:
             "pinned_services_json": "[]",
             "hidden_services_json": "[]",
             "last_daily_report_date": "",
+            "last_update_id": "0",
+            "pending_update_chat_id": "0",
+            "pending_update_msg_id": "0",
             "log_channel_id": "0",
             "log_channel_title": "Not Configured",
             "backup_channel_id": "0",
@@ -869,7 +892,33 @@ class Database:
             (config.DEFAULT_SUPER_OWNER_ID, all_p, config.DEFAULT_SUPER_OWNER_ID, config.full_date_ist()),
         )
         self.conn.commit()
+        self._migrate_inr_to_coins_if_needed()
         self.reclassify_cached_services()
+
+    def _migrate_inr_to_coins_if_needed(self) -> None:
+        """One-time safe upgrade: convert legacy INR balances/orders/deposits to Coins without losing value."""
+        if self.get_setting("economy_migrated_coins", "") == "1":
+            return
+        rate = self.get_coins_per_inr()
+        cur = self.conn.cursor()
+        legacy_users = cur.execute("SELECT COUNT(*) AS c FROM users WHERE balance > 0 OR total_spent > 0").fetchone()["c"]
+        legacy_orders = cur.execute("SELECT COUNT(*) AS c FROM orders WHERE COALESCE(charged_coins, 0) = 0 AND charged_amount > 0").fetchone()["c"]
+        legacy_deps = cur.execute("SELECT COUNT(*) AS c FROM deposits WHERE COALESCE(coins_credited, 0) = 0 AND amount > 0").fetchone()["c"]
+
+        if legacy_users > 0 or legacy_orders > 0 or legacy_deps > 0:
+            cur.execute("UPDATE users SET balance = ROUND(balance * ?, 2), total_spent = ROUND(total_spent * ?, 2)", (rate, rate))
+            cur.execute("UPDATE orders SET charged_coins = ROUND(charged_amount * ?, 2) WHERE COALESCE(charged_coins, 0) = 0", (rate,))
+            cur.execute("UPDATE deposits SET coins_credited = ROUND(amount * ?, 2) WHERE COALESCE(coins_credited, 0) = 0", (rate,))
+            old_ref = self.get_float("ref_bonus", config.DEFAULT_REFERRAL_COINS)
+            if 0 < old_ref < 5.0:
+                cur.execute(
+                    "INSERT INTO settings (key, value) VALUES ('ref_bonus', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (str(round(old_ref * rate, 2)),),
+                )
+        cur.execute(
+            "INSERT INTO settings (key, value) VALUES ('economy_migrated_coins', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"
+        )
+        self.conn.commit()
 
     def reclassify_cached_services(self) -> int:
         """Auto-classify any migrated v1 services_cache rows into App -> Sub-Service folders."""
@@ -1016,6 +1065,36 @@ class Database:
 
     def get_currency_multiplier(self) -> float:
         return max(0.01, self.get_float("currency_multiplier", config.DEFAULT_CURRENCY_MULTIPLIER))
+
+    def get_coins_per_inr(self) -> float:
+        return max(0.01, self.get_float("coins_per_inr", config.DEFAULT_COINS_PER_INR))
+
+    def get_coin_name(self) -> str:
+        return (self.get_setting("coin_name", config.DEFAULT_COIN_NAME) or "Coins").strip()
+
+    def fmt_coins(self, val: float) -> str:
+        return config.fmt_coins(val, self.get_coin_name())
+
+    def inr_to_coins(self, amount_inr: float) -> float:
+        return round(max(0.0, float(amount_inr)) * self.get_coins_per_inr(), 2)
+
+    def coins_to_inr(self, coins: float) -> float:
+        return round(max(0.0, float(coins)) / self.get_coins_per_inr(), 2)
+
+    def get_deposit_packs(self) -> list[int]:
+        try:
+            raw = json.loads(self.get_setting("deposit_packs_json", "[]"))
+            packs = [int(x) for x in raw if int(x) >= int(config.MIN_DEPOSIT_INR)]
+            if packs:
+                return packs
+        except Exception:
+            pass
+        return list(config.QUICK_DEPOSIT_AMOUNTS)
+
+    def set_deposit_packs(self, packs: list[int]) -> None:
+        clean = sorted({int(x) for x in packs if int(x) >= int(config.MIN_DEPOSIT_INR)})
+        if clean:
+            self.set_setting("deposit_packs_json", json.dumps(clean))
 
     def get_waiting_period(self) -> str:
         return self.get_setting("waiting_period", config.DEFAULT_WAITING_PERIOD)
@@ -1179,7 +1258,7 @@ class Database:
         ref_id = u.get("referred_by")
         if not ref_id or int(ref_id) == user_id or int(u.get("ref_rewarded", 0)) == 1:
             return None
-        bonus = round(max(0.0, self.get_float("ref_bonus", 0.5)), 2)
+        bonus = round(max(0.0, self.get_float("ref_bonus", config.DEFAULT_REFERRAL_COINS)), 2)
         self.conn.execute("UPDATE users SET ref_rewarded = 1 WHERE user_id = ?", (user_id,))
         self.conn.execute(
             "UPDATE users SET balance = ROUND(balance + ?, 2), referrals = referrals + 1 WHERE user_id = ?",
@@ -1195,6 +1274,7 @@ class Database:
             "bonus": bonus,
             "referrals": int(ref_u["referrals"]),
             "new_balance": float(ref_u["balance"]),
+            "vip_target": vip_target,
             "just_unlocked_vip": just_unlocked,
             "vip_discount_pct": vip_disc,
         }
@@ -1395,16 +1475,19 @@ class Database:
         chat_id: int = 0,
         qr_msg_id: int = 0,
         status_msg_id: int = 0,
-    ) -> None:
+        coins_credited: float | None = None,
+    ) -> float:
+        coins = round(float(coins_credited), 2) if coins_credited is not None else self.inr_to_coins(amount)
         self.conn.execute(
             """
             INSERT OR REPLACE INTO deposits
-            (order_id, user_id, amount, status, chat_id, qr_msg_id, status_msg_id, created_at)
-            VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)
+            (order_id, user_id, amount, coins_credited, status, chat_id, qr_msg_id, status_msg_id, created_at)
+            VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)
             """,
-            (order_id, user_id, round(amount, 2), chat_id, qr_msg_id, status_msg_id, config.full_date_ist()),
+            (order_id, user_id, round(amount, 2), coins, chat_id, qr_msg_id, status_msg_id, config.full_date_ist()),
         )
         self.conn.commit()
+        return coins
 
     def get_deposit(self, order_id: str) -> dict[str, Any] | None:
         row = self.conn.execute("SELECT * FROM deposits WHERE order_id = ?", (order_id,)).fetchone()
@@ -1428,17 +1511,20 @@ class Database:
         if not row:
             return None
         amount = float(row["amount"])
+        coins = float(row["coins_credited"] or 0.0)
+        if coins <= 0:
+            coins = self.inr_to_coins(amount)
         user_id = int(row["user_id"])
         cur.execute(
-            "UPDATE deposits SET status = 'success', utr = ?, sender_name = ?, paid_at = ? WHERE order_id = ? AND status = 'pending'",
-            (utr or "", sender_name or "", config.full_date_ist(), order_id),
+            "UPDATE deposits SET status = 'success', coins_credited = ?, utr = ?, sender_name = ?, paid_at = ? WHERE order_id = ? AND status = 'pending'",
+            (coins, utr or "", sender_name or "", config.full_date_ist(), order_id),
         )
         if cur.rowcount == 0:
             self.conn.rollback()
             return None
         cur.execute(
             "UPDATE users SET balance = ROUND(balance + ?, 2), total_paid_inr = ROUND(total_paid_inr + ?, 2) WHERE user_id = ?",
-            (amount, amount, user_id),
+            (coins, amount, user_id),
         )
         self.conn.commit()
         user = self.get_user(user_id)
@@ -1447,6 +1533,7 @@ class Database:
             "user_id": user_id,
             "user_name": user["full_name"] or user["username"] or "User",
             "amount": amount,
+            "coins_credited": coins,
             "utr": utr,
             "sender_name": sender_name,
             "new_balance": float(user["balance"]),
@@ -1469,25 +1556,27 @@ class Database:
         provider_cost: float,
         charged_amount: float,
         waiting_period: str,
+        charged_coins: float | None = None,
     ) -> dict[str, Any] | None:
+        coins_to_deduct = round(float(charged_coins), 2) if charged_coins is not None else self.inr_to_coins(charged_amount)
         cur = self.conn.cursor()
         user = cur.execute("SELECT balance FROM users WHERE user_id = ?", (user_id,)).fetchone()
-        if not user or float(user["balance"]) < charged_amount:
+        if not user or float(user["balance"]) < coins_to_deduct:
             return None
 
         now = config.full_date_ist()
         profit = round(charged_amount - provider_cost, 2)
         cur.execute(
             "UPDATE users SET balance = ROUND(balance - ?, 2), total_spent = ROUND(total_spent + ?, 2), orders_count = orders_count + 1 WHERE user_id = ?",
-            (charged_amount, charged_amount, user_id),
+            (coins_to_deduct, coins_to_deduct, user_id),
         )
         temp_code = f"TMP-{user_id}-{int(config.now_ist().timestamp())}"
         cur.execute(
             """
             INSERT INTO orders
             (order_code, user_id, service_id, service_name, category, link, quantity,
-             provider_cost, charged_amount, profit, status, waiting_period, refill_eligible, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+             provider_cost, charged_amount, charged_coins, profit, status, waiting_period, refill_eligible, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
             """,
             (
                 temp_code,
@@ -1499,6 +1588,7 @@ class Database:
                 quantity,
                 round(provider_cost, 2),
                 round(charged_amount, 2),
+                coins_to_deduct,
                 profit,
                 waiting_period,
                 1 if service.get("refill") else 0,
@@ -1538,9 +1628,12 @@ class Database:
             (new_status, config.full_date_ist(), order_code),
         )
         if new_status == "refunded":
+            refund_coins = float(order.get("charged_coins") or 0.0)
+            if refund_coins <= 0:
+                refund_coins = self.inr_to_coins(float(order["charged_amount"]))
             cur.execute(
                 "UPDATE users SET balance = ROUND(balance + ?, 2) WHERE user_id = ?",
-                (float(order["charged_amount"]), int(order["user_id"])),
+                (refund_coins, int(order["user_id"])),
             )
         self.conn.commit()
         return self.get_order_by_code(order_code)
@@ -1610,7 +1703,7 @@ class Database:
             "SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS c FROM deposits WHERE status = 'success' AND created_at LIKE ?",
             (f"{today_prefix}%",),
         ).fetchone()
-        wallets = self.conn.execute("SELECT COALESCE(SUM(balance), 0) AS bal FROM users").fetchone()["bal"]
+        wallets = float(self.conn.execute("SELECT COALESCE(SUM(balance), 0) AS bal FROM users").fetchone()["bal"])
         return {
             "users": int(users_count),
             "banned": int(banned_count),
@@ -1624,12 +1717,13 @@ class Database:
             "deposits_all_count": int(deposits_all["c"]),
             "deposits_today": round(float(deposits_today["total"]), 2),
             "deposits_today_count": int(deposits_today["c"]),
-            "wallets_total": round(float(wallets), 2),
+            "wallets_total": round(wallets, 2),
+            "wallets_total_inr": self.coins_to_inr(wallets),
             "services": self.count_services(),
         }
 `;
 
-  const smmSyncPy = `"""Read-Only SMMVault service catalog fetcher and dynamic margin + VIP discount calculator.
+  const smmSyncPy = `"""Read-Only SMMVault service catalog fetcher and dynamic margin + VIP discount + Coins calculator.
 
 IMPORTANT: Strictly READ-ONLY (action=services ONLY). Zero automated order execution exists.
 """
@@ -1657,6 +1751,18 @@ def calculate_selling_rate(
     return round(gross * (1.0 - disc / 100.0), 2)
 
 
+def calculate_selling_rate_coins(
+    provider_rate: float,
+    margin_percent: float,
+    currency_multiplier: float = 1.0,
+    discount_percent: float = 0.0,
+    coins_per_inr: float = config.DEFAULT_COINS_PER_INR,
+) -> tuple[float, float]:
+    rate_inr = calculate_selling_rate(provider_rate, margin_percent, currency_multiplier, discount_percent)
+    rate_coins = round(rate_inr * max(0.01, float(coins_per_inr)), 2)
+    return rate_inr, rate_coins
+
+
 def calculate_order_pricing(
     provider_rate: float,
     margin_percent: float,
@@ -1670,6 +1776,25 @@ def calculate_order_pricing(
     charged_amount = round((selling_rate_inr * quantity) / 1000.0, 2)
     profit = round(charged_amount - provider_cost, 2)
     return provider_cost, charged_amount, profit
+
+
+def calculate_order_pricing_coins(
+    provider_rate: float,
+    margin_percent: float,
+    quantity: int,
+    currency_multiplier: float = 1.0,
+    discount_percent: float = 0.0,
+    coins_per_inr: float = config.DEFAULT_COINS_PER_INR,
+) -> tuple[float, float, float, float]:
+    """Return (provider_cost_inr, charged_inr, charged_coins, net_profit_inr) at the live credit rate & margin."""
+    provider_cost, charged_inr, profit = calculate_order_pricing(
+        provider_rate, margin_percent, quantity, currency_multiplier, discount_percent
+    )
+    _, selling_rate_coins = calculate_selling_rate_coins(
+        provider_rate, margin_percent, currency_multiplier, discount_percent, coins_per_inr
+    )
+    charged_coins = round((selling_rate_coins * quantity) / 1000.0, 2)
+    return provider_cost, charged_inr, charged_coins, profit
 
 
 async def fetch_smmvault_services() -> list[dict[str, Any]]:
@@ -1871,9 +1996,12 @@ def generate_receipt_files(
     super_owner_id: int,
     logo_enabled: bool = True,
     bot_title: str = config.BOT_NAME,
+    coins_credited: float = 0.0,
+    coin_name: str = config.DEFAULT_COIN_NAME,
+    coins_per_inr: float = config.DEFAULT_COINS_PER_INR,
 ) -> tuple[bytes, bytes]:
     """Generate crisp verified PNG receipt and matching PDF invoice bytes."""
-    W, H = 900, 1140
+    W, H = 900, 1180
     img = Image.new("RGB", (W, H), "#0b0f19")
     draw = ImageDraw.Draw(img)
 
@@ -1897,15 +2025,18 @@ def generate_receipt_files(
     f_sec = load_f(22, True)
     f_lbl = load_f(22, False)
     f_val = load_f(23, True)
-    f_big = load_f(48, True)
+    f_big = load_f(44, True)
     f_foot = load_f(17, False)
+
+    credits_val = coins_credited if coins_credited > 0 else round(amount_inr * max(0.01, coins_per_inr), 2)
+    safe_coin = _receipt_safe_text(coin_name, 14)
 
     # Outer frame & top header banner
     draw.rounded_rectangle([35, 35, W - 35, H - 35], radius=28, fill="#131b2e", outline="#2563eb", width=3)
     draw.rounded_rectangle([38, 38, W - 38, 210], radius=26, fill="#1e3a8a")
 
     draw.text((75, 68), _receipt_safe_text(f"FAMGATEWAY x {bot_title.upper()}", 30), fill="#ffffff", font=f_title)
-    draw.text((75, 118), "OFFICIAL VERIFIED UPI PAYMENT RECEIPT (PNG / PDF)", fill="#93c5fd", font=f_sub)
+    draw.text((75, 118), "OFFICIAL VERIFIED UPI CREDIT RECEIPT (PNG / PDF)", fill="#93c5fd", font=f_sub)
     draw.text((75, 152), "MSME Govt. of India Reg: UDYAM-BR-28-0050000", fill="#bfdbfe", font=f_foot)
 
     # Optional circular Brand Logo uploaded from Admin Panel
@@ -1920,11 +2051,12 @@ def generate_receipt_files(
         except Exception:
             pass
 
-    # Verified Emerald Amount Box
-    draw.rounded_rectangle([75, 240, W - 75, 390], radius=20, fill="#064e3b", outline="#10b981", width=2)
-    draw.text((105, 260), "PAYMENT STATUS: VERIFIED & CREDITED", fill="#34d399", font=f_sec)
-    draw.text((105, 305), f"INR {config.fmt_num(amount_inr)}/-", fill="#ffffff", font=f_big)
-    draw.text((W - 350, 318), f"Wallet: Rs.{config.fmt_num(new_balance)}", fill="#6ee7b7", font=f_sec)
+    # Verified Emerald Amount + Coins Box
+    draw.rounded_rectangle([75, 240, W - 75, 395], radius=20, fill="#064e3b", outline="#10b981", width=2)
+    draw.text((105, 258), "PAYMENT STATUS: VERIFIED & CREDITED", fill="#34d399", font=f_sec)
+    draw.text((105, 302), f"+{config.fmt_coins(credits_val, safe_coin)}", fill="#ffffff", font=f_big)
+    draw.text((W - 355, 300), f"Paid: INR {config.fmt_num(amount_inr)}/-", fill="#6ee7b7", font=f_sec)
+    draw.text((W - 355, 336), f"Wallet: {config.fmt_coins(new_balance, safe_coin)}", fill="#a7f3d0", font=f_sub)
 
     # Invoice verification QR
     qr = qrcode.QRCode(box_size=4, border=2)
@@ -1939,8 +2071,9 @@ def generate_receipt_files(
         ("Customer Name", _receipt_safe_text(user_name, 26)),
         ("Customer TG ID", str(user_id)),
         ("Amount Paid", f"Rs. {config.fmt_num(amount_inr)}/- (0% Fee UPI)"),
-        ("Updated Wallet", f"Rs. {config.fmt_num(new_balance)}/-"),
-        ("Payment Gateway", "FamGateway Zero-Fee P2P UPI"),
+        ("Credits Added", f"+{config.fmt_coins(credits_val, safe_coin)}"),
+        ("Exchange Rate", f"Rs. 100 = {config.fmt_coins(round(100 * coins_per_inr, 2), safe_coin)}"),
+        ("Updated Wallet", config.fmt_coins(new_balance, safe_coin)),
         ("Authorized Owner", _receipt_safe_text(f"@{owner_username} ({super_owner_id})", 34)),
     ]
 
@@ -1948,7 +2081,7 @@ def generate_receipt_files(
     for label, val in rows:
         draw.text((80, y), label, fill="#94a3b8", font=f_lbl)
         draw.text((390, y), f":  {val}", fill="#f8fafc", font=f_val)
-        y += 50
+        y += 48
         draw.line([(80, y - 10), (W - 80, y - 10)], fill="#1e293b", width=1)
 
     img.paste(qr_img, (W - 225, H - 205))

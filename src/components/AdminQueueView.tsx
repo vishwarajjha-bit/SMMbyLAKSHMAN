@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { Check, Copy, RotateCcw, Clock } from 'lucide-react';
 import type { OrderStatus, SimulatedDeposit, SimulatedOrder } from '../types/bot';
-import { formatInr } from '../utils/botEngine';
+import { formatCoins, formatInr } from '../utils/botEngine';
 
 interface AdminQueueViewProps {
+  coinName: string;
   orders: SimulatedOrder[];
   deposits: SimulatedDeposit[];
   onUpdateOrderStatus: (orderId: string, status: OrderStatus) => void;
@@ -11,6 +12,7 @@ interface AdminQueueViewProps {
 }
 
 export function AdminQueueView({
+  coinName,
   orders,
   deposits,
   onUpdateOrderStatus,
@@ -159,7 +161,10 @@ export function AdminQueueView({
                         {order.quantity.toLocaleString('en-IN')}
                       </td>
                       <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap">
-                        <div className="text-slate-900 font-semibold">{formatInr(order.chargedAmount)}</div>
+                        <div className="text-slate-900 font-semibold">
+                          {formatCoins(order.chargedCoins, coinName)}{' '}
+                          <span className="text-slate-400 font-normal">(≈ {formatInr(order.chargedAmount)})</span>
+                        </div>
                         <div className="text-slate-500">
                           Cost {formatInr(order.providerCost)} ·{' '}
                           <span className="text-emerald-700 font-medium">+{formatInr(order.profit)}</span>
@@ -234,7 +239,7 @@ export function AdminQueueView({
                 <th className="py-2.5 px-4">Session ID</th>
                 <th className="py-2.5 px-4">Customer</th>
                 <th className="py-2.5 px-4">Bank UTR</th>
-                <th className="py-2.5 px-4 text-right">Amount</th>
+                <th className="py-2.5 px-4 text-right">Paid (INR) &amp; {coinName}</th>
                 <th className="py-2.5 px-4">Status</th>
               </tr>
             </thead>
@@ -245,7 +250,8 @@ export function AdminQueueView({
                   <td className="py-2.5 px-4 text-slate-700">{dep.userName}</td>
                   <td className="py-2.5 px-4 font-mono text-slate-600">{dep.utr}</td>
                   <td className="py-2.5 px-4 text-right font-mono font-semibold text-emerald-700 tabular-nums">
-                    +{formatInr(dep.amount)}
+                    +{formatCoins(dep.coinsCredited, coinName)}{' '}
+                    <span className="text-slate-500 font-normal">({formatInr(dep.amount)})</span>
                   </td>
                   <td className="py-2.5 px-4 font-medium text-emerald-700 capitalize">{dep.status}</td>
                 </tr>
@@ -287,7 +293,7 @@ export function AdminQueueView({
                 </div>
                 <div className="text-slate-400 truncate">Link: {order.link}</div>
                 <div className="text-emerald-300 tabular-nums">
-                  Qty: {order.quantity.toLocaleString('en-IN')} · Paid: {formatInr(order.chargedAmount)} · Cost: {formatInr(order.providerCost)} · Profit: +{formatInr(order.profit)}
+                  Qty: {order.quantity.toLocaleString('en-IN')} · Paid: {formatCoins(order.chargedCoins, coinName)} · Cost: {formatInr(order.providerCost)} · Profit: +{formatInr(order.profit)}
                 </div>
               </div>
             );
@@ -302,7 +308,7 @@ export function AdminQueueView({
                 <span className="text-slate-400 font-normal">PNG Receipt Attached</span>
               </div>
               <div className="text-slate-300 tabular-nums">
-                Customer: {dep.userName} (#id{dep.userId}) · Amount: +{formatInr(dep.amount)} · UTR: {dep.utr}
+                Customer: {dep.userName} (#id{dep.userId}) · +{formatCoins(dep.coinsCredited, coinName)} ({formatInr(dep.amount)}) · UTR: {dep.utr}
               </div>
             </div>
           ))}

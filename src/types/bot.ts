@@ -22,6 +22,9 @@ export interface BotConfig {
   adminTelegramId: string;
   marginPercent: number;
   currencyMultiplier: number;
+  coinsPerInr: number; // e.g. 130 => ₹100 = 13,000 Coins
+  coinName: string; // e.g. "Coins" or "Credits"
+  referralCoins: number; // Editable Coins rewarded per verified referral
   waitingPeriodText: string;
   minDepositInr: number;
   quickDepositAmounts: number[];
@@ -54,6 +57,7 @@ export interface SimulatedOrder {
   quantity: number;
   providerCost: number;
   chargedAmount: number;
+  chargedCoins: number;
   profit: number;
   status: OrderStatus;
   waitingPeriod: string;
@@ -65,6 +69,7 @@ export interface SimulatedDeposit {
   userId: number;
   userName: string;
   amount: number;
+  coinsCredited: number;
   utr: string;
   status: 'pending' | 'success' | 'expired';
   createdAt: string;
