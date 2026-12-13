@@ -7,7 +7,7 @@ Includes:
 - Stop / Restart Bot Services (Maintenance Mode + Broadcast)
 - Pending Manual Orders Fulfillment (Processing / Completed / Refund)
 - Read-Only SMMVault Catalog Sync, Dynamic Margin %, Currency Multiplier & Waiting Period
-- Split-Power Admin Manager (12 granular powers + Transfer Super Ownership)
+- Split-Power Admin Manager (18 granular powers + Transfer Super Ownership)
 - User Lookup, Ban/Unban, Add/Cut Wallet, Export All Users (.txt)
 - Pending UPI Manual Approve (with PNG+PDF Receipt) / Cancel & Revenue Stats
 - Force-Subscribe Manager (Public & Private Channels/Groups)
@@ -145,7 +145,10 @@ class AdminHandlersMixin:
         row1 = []
         if self._can(user_id, "orders") or self._can(user_id, "catalog"):
             row1.append(btn("Orders & Catalog", callback_data="adm:cat:orders", style="primary", emojis=emojis, icon_key="cart"))
-        if self._can(user_id, "wallet") or self._can(user_id, "promos") or self._can(user_id, "referral"):
+        if any(
+            self._can(user_id, p)
+            for p in ("wallet", "coins_economy", "deposit_tiers", "flash_offers", "checkin", "transfers", "diamond_store", "promos", "referral")
+        ):
             row1.append(btn("Economy & Promos", callback_data="adm:cat:economy", style="success", emojis=emojis, icon_key="wallet"))
         if row1:
             rows.append(row1)
@@ -240,28 +243,42 @@ class AdminHandlersMixin:
                     f"Welcome Gift: <b>{wel_on}</b> ({self.db.fmt_coins(self.db.get_float('welcome_bonus', 0.0))})",
                 ],
             )
+            econ_r1 = []
+            if self._can(user_id, "coins_economy"):
+                econ_r1.append(btn("Credit Rate & Packs", callback_data="adm:coin_settings", style="success", emojis=emojis, icon_key="fire"))
+            if self._can(user_id, "deposit_tiers"):
+                econ_r1.append(btn("Deposit Bonus Tiers", callback_data="adm:dep_tiers", style="success", emojis=emojis, icon_key="star"))
+            if econ_r1:
+                rows.append(econ_r1)
+
+            econ_r2 = []
+            if self._can(user_id, "flash_offers"):
+                econ_r2.append(btn("Flash / Festival Offer", callback_data="adm:flash_menu", style="danger" if flash["active"] else "primary", emojis=emojis, icon_key="bolt"))
+            if self._can(user_id, "checkin"):
+                econ_r2.append(btn("Daily Check-In Coins", callback_data="adm:checkin_menu", style="primary", emojis=emojis, icon_key="gift"))
+            if econ_r2:
+                rows.append(econ_r2)
+
+            econ_r3 = []
+            if self._can(user_id, "transfers"):
+                econ_r3.append(btn("Coin Transfer Fee", callback_data="adm:transfer_menu", style="primary", emojis=emojis, icon_key="wallet"))
             if self._can(user_id, "wallet"):
-                rows.append([
-                    btn("Credit Rate & Packs", callback_data="adm:coin_settings", style="success", emojis=emojis, icon_key="fire"),
-                    btn("Deposit Bonus Tiers", callback_data="adm:dep_tiers", style="success", emojis=emojis, icon_key="star"),
-                ])
-                rows.append([
-                    btn("Flash / Festival Offer", callback_data="adm:flash_menu", style="danger" if flash["active"] else "primary", emojis=emojis, icon_key="bolt"),
-                    btn("Daily Check-In Coins", callback_data="adm:checkin_menu", style="primary", emojis=emojis, icon_key="gift"),
-                ])
-                rows.append([
-                    btn("Coin Transfer Fee", callback_data="adm:transfer_menu", style="primary", emojis=emojis, icon_key="wallet"),
-                    btn(f"Add / Cut {self.db.get_coin_name()}", callback_data="adm:credit_menu", style="primary", emojis=emojis, icon_key="wallet"),
-                ])
+                econ_r3.append(btn(f"Add / Cut {self.db.get_coin_name()}", callback_data="adm:credit_menu", style="primary", emojis=emojis, icon_key="wallet"))
+            if econ_r3:
+                rows.append(econ_r3)
+
+            if self._can(user_id, "wallet"):
                 rows.append([
                     btn(f"Pending UPI ({stats['pending_upi']})", callback_data="adm:pending_upi", style="primary", emojis=emojis, icon_key="clock"),
                     btn("Revenue & Report", callback_data="adm:stats", style="primary", emojis=emojis, icon_key="chart"),
                 ])
             if self._can(user_id, "promos"):
                 rows.append([btn("Promo Codes & User Gift Buy", callback_data="adm:promos", style="success", emojis=emojis, icon_key="gift")])
+            if self._can(user_id, "diamond_store"):
+                rows.append([btn(f"Exclusive Diamond Store ({d_svcs}) 💎", callback_data="adm:dstore_list", style="success", emojis=emojis, icon_key="diamond")])
             if self._can(user_id, "referral"):
                 rows.append([
-                    btn("Referrals & Diamond Store 💎", callback_data="adm:ref_settings", style="success", emojis=emojis, icon_key="crown"),
+                    btn("Referral & VIP Settings", callback_data="adm:ref_settings", style="success", emojis=emojis, icon_key="crown"),
                     btn("Welcome Gift", callback_data="adm:welcome_settings", style="primary", emojis=emojis, icon_key="star"),
                 ])
 
@@ -631,19 +648,19 @@ class AdminHandlersMixin:
             return True
 
         # ---- Economy: Coin Rate, Packs, Credit, Pending UPI, Stats & Daily Report ----
-        if action == "coin_settings" and self._can(user_id, "wallet"):
+        if action == "coin_settings" and self._can(user_id, "coins_economy"):
             await self.api.answer_callback(cb_id)
             await self._show_coin_settings(chat_id, msg_id)
             return True
 
-        if action == "toggle_fair_reval" and self._can(user_id, "wallet"):
+        if action == "toggle_fair_reval" and self._can(user_id, "coins_economy"):
             new_val = "0" if self.db.is_fair_revalue_enabled() else "1"
             self.db.set_setting("fair_revalue_wallets", new_val)
             await self.api.answer_callback(cb_id, f"Fair Wallet Auto-Revalue {'ENABLED' if new_val == '1' else 'DISABLED'}")
             await self._show_coin_settings(chat_id, msg_id)
             return True
 
-        if action == "notify_reval" and self._can(user_id, "wallet"):
+        if action == "notify_reval" and self._can(user_id, "coins_economy"):
             cache = getattr(self, "_last_reval_by_admin", {})
             summary = cache.pop(user_id, None)
             if not summary or not summary.get("affected_users"):
@@ -689,7 +706,7 @@ class AdminHandlersMixin:
             )
             return True
 
-        if action == "set_coin_rate" and self._can(user_id, "wallet"):
+        if action == "set_coin_rate" and self._can(user_id, "coins_economy"):
             await self.api.answer_callback(cb_id)
             self.states[user_id] = {"step": "adm_coin_rate"}
             cn = self.db.get_coin_name()
@@ -722,7 +739,7 @@ class AdminHandlersMixin:
             )
             return True
 
-        if action == "set_dep_packs" and self._can(user_id, "wallet"):
+        if action == "set_dep_packs" and self._can(user_id, "coins_economy"):
             await self.api.answer_callback(cb_id)
             self.states[user_id] = {"step": "adm_dep_packs"}
             cur_packs = " ".join(str(p) for p in self.db.get_deposit_packs())
@@ -744,7 +761,7 @@ class AdminHandlersMixin:
             )
             return True
 
-        if action == "set_coin_name" and self._can(user_id, "wallet"):
+        if action == "set_coin_name" and self._can(user_id, "coins_economy"):
             await self.api.answer_callback(cb_id)
             self.states[user_id] = {"step": "adm_coin_name"}
             await self._send_or_edit(
@@ -888,12 +905,12 @@ class AdminHandlersMixin:
             return True
 
         # ---- Deposit Bonus Tiers ----
-        if action == "dep_tiers" and self._can(user_id, "wallet"):
+        if action == "dep_tiers" and self._can(user_id, "deposit_tiers"):
             await self.api.answer_callback(cb_id)
             await self._show_dep_tiers_menu(chat_id, msg_id)
             return True
 
-        if action == "dep_tier_add" and self._can(user_id, "wallet"):
+        if action == "dep_tier_add" and self._can(user_id, "deposit_tiers"):
             await self.api.answer_callback(cb_id)
             self.states[user_id] = {"step": "adm_dep_tier_add"}
             await self._send_or_edit(
@@ -915,7 +932,7 @@ class AdminHandlersMixin:
             )
             return True
 
-        if action == "dep_tier_del" and len(parts) >= 3 and self._can(user_id, "wallet"):
+        if action == "dep_tier_del" and len(parts) >= 3 and self._can(user_id, "deposit_tiers"):
             try:
                 self.db.remove_deposit_bonus_tier(float(parts[2]))
             except Exception:
@@ -924,26 +941,26 @@ class AdminHandlersMixin:
             await self._show_dep_tiers_menu(chat_id, msg_id)
             return True
 
-        if action == "dep_tier_clear" and self._can(user_id, "wallet"):
+        if action == "dep_tier_clear" and self._can(user_id, "deposit_tiers"):
             self.db.clear_deposit_bonus_tiers()
             await self.api.answer_callback(cb_id, "All deposit bonus tiers cleared.")
             await self._show_dep_tiers_menu(chat_id, msg_id)
             return True
 
         # ---- 1-Click Flash Sale / Festival Offer (2 Modes + Custom Heading + Auto-Broadcast) ----
-        if action == "flash_menu" and self._can(user_id, "wallet"):
+        if action == "flash_menu" and self._can(user_id, "flash_offers"):
             await self.api.answer_callback(cb_id)
             await self._show_flash_menu(chat_id, msg_id)
             return True
 
-        if action == "flash_off" and self._can(user_id, "wallet"):
+        if action == "flash_off" and self._can(user_id, "flash_offers"):
             self.db.set_flash_offer("off", 0.0, "")
             await self.api.answer_callback(cb_id, "Flash Sale / Festival Offer turned OFF.")
             await self.send_log("#FLASH_OFFER_ENDED", "alert", self.db.get_user(user_id), [("Status", "Disabled")])
             await self._show_flash_menu(chat_id, msg_id)
             return True
 
-        if action in ("flash_setup_deposit", "flash_setup_discount") and self._can(user_id, "wallet"):
+        if action in ("flash_setup_deposit", "flash_setup_discount") and self._can(user_id, "flash_offers"):
             await self.api.answer_callback(cb_id)
             mode = "deposit_bonus" if action == "flash_setup_deposit" else "order_discount"
             self.states[user_id] = {"step": "adm_flash_pct", "mode": mode}
@@ -956,7 +973,7 @@ class AdminHandlersMixin:
             await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "bolt", f"{title} — Step 1/2", [hint]), markup([[btn("Cancel", callback_data="adm:flash_menu", style="danger")]]))
             return True
 
-        if action == "flash_skip_heading" and self._can(user_id, "wallet"):
+        if action == "flash_skip_heading" and self._can(user_id, "flash_offers"):
             st = self.states.get(user_id)
             if not st or st.get("step") != "adm_flash_heading":
                 await self.api.answer_callback(cb_id, "Session expired.", show_alert=True)
@@ -969,19 +986,19 @@ class AdminHandlersMixin:
             return True
 
         # ---- Daily Check-In Streak Settings ----
-        if action == "checkin_menu" and self._can(user_id, "wallet"):
+        if action == "checkin_menu" and self._can(user_id, "checkin"):
             await self.api.answer_callback(cb_id)
             await self._show_checkin_menu(chat_id, msg_id)
             return True
 
-        if action == "checkin_toggle" and self._can(user_id, "wallet"):
+        if action == "checkin_toggle" and self._can(user_id, "checkin"):
             cur = self.db.get_int("checkin_enabled", 1)
             self.db.set_setting("checkin_enabled", "0" if cur == 1 else "1")
             await self.api.answer_callback(cb_id, "Daily Check-In toggled.")
             await self._show_checkin_menu(chat_id, msg_id)
             return True
 
-        if action in ("checkin_base", "checkin_step", "checkin_max") and self._can(user_id, "wallet"):
+        if action in ("checkin_base", "checkin_step", "checkin_max") and self._can(user_id, "checkin"):
             await self.api.answer_callback(cb_id)
             self.states[user_id] = {"step": f"adm_{action}"}
             cn = self.db.get_coin_name()
@@ -995,19 +1012,19 @@ class AdminHandlersMixin:
             return True
 
         # ---- Coin Transfer Fee Settings ----
-        if action == "transfer_menu" and self._can(user_id, "wallet"):
+        if action == "transfer_menu" and self._can(user_id, "transfers"):
             await self.api.answer_callback(cb_id)
             await self._show_transfer_menu(chat_id, msg_id)
             return True
 
-        if action == "transfer_toggle" and self._can(user_id, "wallet"):
+        if action == "transfer_toggle" and self._can(user_id, "transfers"):
             cur = self.db.get_int("transfer_enabled", 1)
             self.db.set_setting("transfer_enabled", "0" if cur == 1 else "1")
             await self.api.answer_callback(cb_id, "User-to-User Transfer toggled.")
             await self._show_transfer_menu(chat_id, msg_id)
             return True
 
-        if action in ("transfer_fee", "transfer_min") and self._can(user_id, "wallet"):
+        if action in ("transfer_fee", "transfer_min") and self._can(user_id, "transfers"):
             await self.api.answer_callback(cb_id)
             self.states[user_id] = {"step": f"adm_{action}"}
             cn = self.db.get_coin_name()
@@ -1052,12 +1069,12 @@ class AdminHandlersMixin:
             await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "crown", title, [lbl]), markup([[btn("Cancel", callback_data="adm:ref_settings", style="danger")]]))
             return True
 
-        if action == "dstore_list" and self._can(user_id, "referral"):
+        if action == "dstore_list" and self._can(user_id, "diamond_store"):
             await self.api.answer_callback(cb_id)
             await self._show_diamond_store_admin(chat_id, msg_id)
             return True
 
-        if action == "dstore_add" and self._can(user_id, "referral"):
+        if action == "dstore_add" and self._can(user_id, "diamond_store"):
             await self.api.answer_callback(cb_id)
             self.states[user_id] = {"step": "adm_dstore_add"}
             await self._send_or_edit(
@@ -1081,7 +1098,7 @@ class AdminHandlersMixin:
             )
             return True
 
-        if action == "dstore_edit" and len(parts) >= 3 and parts[2].isdigit() and self._can(user_id, "referral"):
+        if action == "dstore_edit" and len(parts) >= 3 and parts[2].isdigit() and self._can(user_id, "diamond_store"):
             ds = self.db.get_diamond_service(int(parts[2]))
             if not ds:
                 await self.api.answer_callback(cb_id, "Diamond service not found.", show_alert=True)
@@ -1105,13 +1122,13 @@ class AdminHandlersMixin:
             )
             return True
 
-        if action == "dstore_del" and len(parts) >= 3 and parts[2].isdigit() and self._can(user_id, "referral"):
+        if action == "dstore_del" and len(parts) >= 3 and parts[2].isdigit() and self._can(user_id, "diamond_store"):
             self.db.delete_diamond_service(int(parts[2]))
             await self.api.answer_callback(cb_id, "Removed from Diamond Store.")
             await self._show_diamond_store_admin(chat_id, msg_id)
             return True
 
-        if action == "diamond_credit" and self._can(user_id, "referral"):
+        if action == "diamond_credit" and (self._can(user_id, "diamond_store") or self._can(user_id, "referral")):
             await self.api.answer_callback(cb_id)
             self.states[user_id] = {"step": "adm_diamond_credit"}
             await self._send_or_edit(
@@ -1127,7 +1144,7 @@ class AdminHandlersMixin:
                         "• Cut: <code>@username -5</code> (-5 💎)",
                     ],
                 ),
-                markup([[btn("Cancel", callback_data="adm:ref_settings", style="danger")]]),
+                markup([[btn("Cancel", callback_data="adm:dstore_list" if self._can(user_id, "diamond_store") else "adm:ref_settings", style="danger")]]),
             )
             return True
 
@@ -2905,7 +2922,10 @@ class AdminHandlersMixin:
             "Users can spend their free Referral <b>💎 Diamonds</b> ONLY on the services listed here:",
             "",
         ]
-        rows: list[list[dict[str, Any]]] = [[btn("Add Diamond Service 💎", callback_data="adm:dstore_add", style="success", emojis=emojis, icon_key="star")]]
+        rows: list[list[dict[str, Any]]] = [[
+            btn("Add Diamond Service 💎", callback_data="adm:dstore_add", style="success", emojis=emojis, icon_key="star"),
+            btn("Add / Cut User 💎", callback_data="adm:diamond_credit", style="primary", emojis=emojis, icon_key="coin"),
+        ]]
         if not items:
             lines.append("No Diamond Store services configured yet. Tap Add above to pick any Service ID, Qty & Diamond Price!")
         else:
@@ -2915,7 +2935,7 @@ class AdminHandlersMixin:
                     btn(f"Edit #{it['id']} ({self.db.fmt_diamonds(it['diamond_price'])})", callback_data=f"adm:dstore_edit:{it['id']}", style="primary"),
                     btn("Delete", callback_data=f"adm:dstore_del:{it['id']}", style="danger", emojis=emojis, icon_key="cross"),
                 ])
-        rows.append([btn("Back to Referral & Diamonds", callback_data="adm:ref_settings", style="danger")])
+        rows.append([btn("Back to Economy", callback_data="adm:cat:economy", style="danger")])
         await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "crown", f"Exclusive Diamond Store ({len(items)})", lines), markup(rows))
 
     async def _show_ref_settings(self, chat_id: int, msg_id: int | None) -> None:
@@ -3113,20 +3133,21 @@ class AdminHandlersMixin:
         emojis = self.db.get_emojis()
         owner_id = self.db.get_super_owner_id()
         admins = self.db.list_admins()
-        lines = [f"• <code>{owner_id}</code> — <b>SUPER OWNER</b> (All 12 Powers)"]
+        total_p = len(config.ALL_ADMIN_POWERS)
+        lines = [f"• <code>{owner_id}</code> — <b>SUPER OWNER</b> (All {total_p} Powers)"]
         rows: list[list[dict[str, Any]]] = [[btn("Add New Admin", callback_data="adm:admin_add", style="success", emojis=emojis, icon_key="admin")]]
         for a in admins:
             aid = int(a["user_id"])
             if aid == owner_id:
                 continue
             p_cnt = len(self.db.get_admin_powers(aid))
-            lines.append(f"• <code>{aid}</code> — <b>{p_cnt}/12 Powers</b>")
+            lines.append(f"• <code>{aid}</code> — <b>{p_cnt}/{total_p} Powers</b>")
             rows.append([
-                btn(f"Edit {aid} ({p_cnt}p)", callback_data=f"adm:admin_edit:{aid}", style="primary", emojis=emojis, icon_key="admin"),
+                btn(f"Edit {aid} ({p_cnt}/{total_p})", callback_data=f"adm:admin_edit:{aid}", style="primary", emojis=emojis, icon_key="admin"),
                 btn("Remove", callback_data=f"adm:admin_del:{aid}", style="danger", emojis=emojis, icon_key="cross"),
             ])
         rows.append([btn("Back", callback_data="adm:cat:owner", style="danger")])
-        await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "admin", "Manage Admins & Split Powers", lines), markup(rows))
+        await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "admin", f"Manage Admins & Split Powers ({total_p})", lines), markup(rows))
 
     async def _show_admin_powers_grid(self, chat_id: int, msg_id: int | None, owner_id: int, target_id: int) -> None:
         emojis = self.db.get_emojis()
@@ -3458,10 +3479,10 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         rows: list[list[dict[str, Any]]] = []
         for svc in favs[:10]:
             rate_coins, _, _, _ = self._user_service_rate(user, svc)
-            lines.append(f"• ⭐ <b>#{svc['service_id']}</b> — {config.fmt_coins(rate_coins)} {esc_html(cn)}/1K\\n  {esc_html(svc['name'][:52])}")
+            lines.append(f"• ⭐ <b>#{svc['service_id']}</b> — {esc_html(self.db.fmt_coins(rate_coins))}/1K\\n  {esc_html(svc['name'][:52])}")
             rows.append([
                 btn(
-                    f"⭐ #{svc['service_id']} · {config.fmt_coins(rate_coins)} {cn}/1K — {svc['name'][:20]}",
+                    f"⭐ #{svc['service_id']} · {self.db.fmt_coins(rate_coins)}/1K — {svc['name'][:20]}",
                     callback_data=f"svc:{svc['service_id']}:{svc['app_key']}:{svc['sub_key']}",
                     style="primary",
                 )
@@ -3551,10 +3572,10 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         for svc in items:
             rate_coins, _, _, _ = self._user_service_rate(user, svc)
             refill_txt = " | Refill" if svc["refill"] else ""
-            lines.append(f"• <b>#{svc['service_id']}</b> — {config.fmt_coins(rate_coins)} {esc_html(cn)}/1K{refill_txt}\\n  {esc_html(svc['name'][:54])}")
+            lines.append(f"• <b>#{svc['service_id']}</b> — {esc_html(self.db.fmt_coins(rate_coins))}/1K{refill_txt}\\n  {esc_html(svc['name'][:54])}")
             rows.append([
                 btn(
-                    f"#{svc['service_id']} • {config.fmt_coins(rate_coins)} {cn}/1K — {svc['name'][:22]}",
+                    f"#{svc['service_id']} • {self.db.fmt_coins(rate_coins)}/1K — {svc['name'][:22]}",
                     callback_data=f"svc:{svc['service_id']}:{svc['app_key']}:{svc['sub_key']}",
                     style="success",
                     emojis=emojis,
@@ -3790,10 +3811,10 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         for svc in chunk:
             _, rate_coins = calculate_selling_rate_coins(float(svc["provider_rate"]), margin, mult, disc["discount_pct"], cpr)
             refill_txt = " | Refill" if svc["refill"] else ""
-            lines.append(f"• <b>#{svc['service_id']}</b> — {config.fmt_coins(rate_coins)} {esc_html(cn)}/1K{refill_txt}\\n  {esc_html(svc['name'][:58])}")
+            lines.append(f"• <b>#{svc['service_id']}</b> — {esc_html(self.db.fmt_coins(rate_coins))}/1K{refill_txt}\\n  {esc_html(svc['name'][:58])}")
             rows.append([
                 btn(
-                    f"#{svc['service_id']} • {config.fmt_coins(rate_coins)} {cn}/1K — {svc['name'][:22]}",
+                    f"#{svc['service_id']} • {self.db.fmt_coins(rate_coins)}/1K — {svc['name'][:22]}",
                     callback_data=f"svc:{svc['service_id']}:{app_key}:{sub_key}",
                     style="primary",
                     emojis=emojis,
@@ -3889,7 +3910,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             b_tag = f" (+{b_pct:g}%)" if b_pct > 0 else ""
             rows.append([
                 btn(
-                    f"₹{config.fmt_num(amt)} -> {config.fmt_coins(brk['total_coins'])} {cn}{b_tag}",
+                    f"₹{config.fmt_num(amt)} -> {self.db.fmt_coins(brk['total_coins'])}{b_tag}",
                     callback_data=f"dep:amt:{config.fmt_num(amt)}",
                     style="success",
                     emojis=emojis,
@@ -5221,7 +5242,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                         ],
                     ),
                     reply_markup=markup([
-                        [btn(f"Pay ₹{config.fmt_num(need_inr)} -> +{config.fmt_coins(self.db.inr_to_coins(need_inr))} {self.db.get_coin_name()}", callback_data=f"dep:amt:{config.fmt_num(need_inr)}", style="success", emojis=emojis, icon_key="wallet")],
+                        [btn(f"Pay ₹{config.fmt_num(need_inr)} -> +{self.db.fmt_coins(self.db.inr_to_coins(need_inr))}", callback_data=f"dep:amt:{config.fmt_num(need_inr)}", style="success", emojis=emojis, icon_key="wallet")],
                         [btn("All Deposit Packs", callback_data="menu:deposit", style="primary", emojis=emojis, icon_key="star"), btn("Main Menu", callback_data="menu:home", style="danger")],
                     ]),
                 )
@@ -5264,7 +5285,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                 rate_coins, _, _, _ = self._user_service_rate(user, s)
                 rows.append([
                     btn(
-                        f"#{s['service_id']} • {config.fmt_coins(rate_coins)} {cn}/1K — {s['name'][:22]}",
+                        f"#{s['service_id']} • {self.db.fmt_coins(rate_coins)}/1K — {s['name'][:22]}",
                         callback_data=f"svc:{s['service_id']}:{s['app_key']}:{s['sub_key']}",
                         style="primary",
                         emojis=emojis,

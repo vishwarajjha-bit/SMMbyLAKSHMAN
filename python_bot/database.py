@@ -222,7 +222,7 @@ class Database:
             "vip_deposit_discount_pct": "8.0",
             "app_margins_json": "{}",
             "pinned_services_json": "[]",
-            "hidden_services_json": "[]",
+            "hidden_services_json": json.dumps(config.DEFAULT_HIDDEN_SERVICES),
             "last_daily_report_date": "",
             "last_update_id": "0",
             "pending_update_chat_id": "0",
@@ -248,6 +248,7 @@ class Database:
         )
         self.conn.commit()
         self._migrate_legacy_support_placeholder()
+        self._apply_default_hidden_services()
         self._migrate_inr_to_coins_if_needed()
         self._upgrade_legacy_emojis_if_needed()
         self.reclassify_cached_services()
@@ -260,6 +261,15 @@ class Database:
             cur_val = self.get_setting(k, "").strip().lstrip("@")
             if not cur_val or cur_val.lower() == "smmvault_support":
                 self.set_setting(k, default_sup)
+
+    def _apply_default_hidden_services(self) -> None:
+        """One-time safe migration: merge default hidden service IDs (#12624, #12928) into existing hidden_services_json."""
+        if self.get_setting("default_hidden_v1_applied", "") == "1":
+            return
+        cur_hidden = self.get_hidden_services()
+        merged = sorted(cur_hidden | set(config.DEFAULT_HIDDEN_SERVICES))
+        self.set_setting("hidden_services_json", json.dumps(merged))
+        self.set_setting("default_hidden_v1_applied", "1")
 
     def _migrate_inr_to_coins_if_needed(self) -> None:
         """One-time safe upgrade: convert legacy INR balances/orders/deposits to Coins without losing value."""
@@ -1241,9 +1251,11 @@ class Database:
 
     def count_services(self) -> int:
         hidden = self.get_hidden_services()
-        row = self.conn.execute("SELECT COUNT(*) AS c FROM services_cache").fetchone()
-        total = int(row["c"]) if row else 0
-        return max(0, total - len(hidden))
+        if not hidden:
+            row = self.conn.execute("SELECT COUNT(*) AS c FROM services_cache").fetchone()
+            return int(row["c"]) if row else 0
+        rows = self.conn.execute("SELECT service_id FROM services_cache").fetchall()
+        return sum(1 for r in rows if int(r["service_id"]) not in hidden)
 
     # ---------- FamGateway Deposits (Wallet + User Gift Cards + Tier/Flash Bonuses) ----------
     def create_deposit(

@@ -68,23 +68,30 @@ DEFAULT_REFERRAL_COINS: float = float(os.getenv("DEFAULT_REFERRAL_COINS", "50"))
 DEFAULT_WAITING_PERIOD: str = os.getenv("DEFAULT_WAITING_PERIOD", "4–5 Hours").strip()
 MIN_DEPOSIT_INR: float = float(os.getenv("MIN_DEPOSIT_INR", "10"))
 QUICK_DEPOSIT_AMOUNTS: list[int] = [50,100,250,500,1000]
+DEFAULT_HIDDEN_SERVICES: list[int] = [12624, 12928]
 SECRET_ADMIN_CODE: str = os.getenv("SECRET_ADMIN_CODE", "7872").strip()
 
 DB_PATH: str = os.getenv("DB_PATH", "smm_bot.db").strip()
 BRAND_LOGO_PATH: str = os.path.abspath(os.getenv("BRAND_LOGO_PATH", "brand_logo.png"))
 
-# Granular Split Admin Powers (Super Owner can toggle per-admin)
+# Granular Split Admin Powers (Super Owner can toggle per-admin — 18 Powers)
 ALL_ADMIN_POWERS: list[tuple[str, str]] = [
     ("orders",          "Manual Order Queue & Fulfillment"),
-    ("catalog",         "Sync SMMVault, Margin & Waiting Time"),
+    ("catalog",         "Sync Catalog, Margins & Pin/Hide"),
     ("service_control", "Stop / Restart Bot Services"),
-    ("wallet",          "Add / Cut Balance & Pending UPI"),
+    ("wallet",          "Add/Cut Coins, Pending UPI & Stats"),
+    ("coins_economy",   "Credit Rate, Packs & Fair Revalue"),
+    ("deposit_tiers",   "Deposit Volume Bonus Tiers"),
+    ("flash_offers",    "Flash / Festival Offers & Broadcast"),
+    ("checkin",         "Daily Check-In & Streak Rewards"),
+    ("transfers",       "Coin Transfer & Fee % Settings"),
+    ("diamond_store",   "Exclusive Referral Diamond Store"),
+    ("promos",          "Promo Codes & User Gift Buy"),
+    ("referral",        "Referral Bonus, VIP & Welcome Gift"),
     ("users",           "User Lookup, Ban & Export Users"),
     ("fsub",            "Force-Subscribe Channels & Groups"),
-    ("promos",          "Promo / Gift Codes & Broadcast"),
-    ("referral",        "Referral Bonus & VIP Target"),
     ("broadcast",       "Targeted Broadcasts"),
-    ("emojis",          "Edit 3D Custom Emojis & Intro"),
+    ("emojis",          "3D Emojis, Support ID & Intro"),
     ("log_channel",     "Log Channel & Receipt Logo"),
     ("backup_channel",  "Backup Channel, Auto-Backup & Revive"),
 ]

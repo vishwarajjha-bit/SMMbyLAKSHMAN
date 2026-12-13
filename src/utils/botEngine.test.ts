@@ -240,6 +240,16 @@ test('buildPythonBotFiles generates 15-file enterprise bundle with Dynamic Coins
   assert.match(dbPy, /_migrate_legacy_support_placeholder/);
   assert.equal(DEFAULT_BOT_CONFIG.supportUsername, 'lakshmanX');
 
+  // 18 Granular Split Admin Powers, default hidden Telegram services (#12624, #12928), and zero doubled Coins labels
+  for (const key of ['coins_economy', 'deposit_tiers', 'flash_offers', 'checkin', 'transfers', 'diamond_store']) {
+    assert.match(configPy, new RegExp(`"${key}"`));
+    assert.match(adminPy, new RegExp(`self\\._can\\(user_id, "${key}"\\)`));
+  }
+  assert.doesNotMatch(adminPy, /All 12 Powers|\/12 Powers/);
+  assert.match(configPy, /DEFAULT_HIDDEN_SERVICES:\s*list\[int\]\s*=\s*\[12624,\s*12928\]/);
+  assert.match(dbPy, /def _apply_default_hidden_services/);
+  assert.doesNotMatch(botPy, /config\.fmt_coins\([^)]+\)\s+\{.*cn|config\.fmt_coins\([^)]+\)\s+\{self\.db\.get_coin_name\(\)\}/);
+
   // Reflects dynamic config values
   assert.match(configPy, /DEFAULT_MARGIN_PERCENT.*45/);
   assert.match(configPy, /DEFAULT_COINS_PER_INR.*150/);

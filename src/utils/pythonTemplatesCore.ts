@@ -115,23 +115,30 @@ DEFAULT_REFERRAL_COINS: float = float(os.getenv("DEFAULT_REFERRAL_COINS", "${con
 DEFAULT_WAITING_PERIOD: str = os.getenv("DEFAULT_WAITING_PERIOD", ${pyStr(config.waitingPeriodText)}).strip()
 MIN_DEPOSIT_INR: float = float(os.getenv("MIN_DEPOSIT_INR", "${config.minDepositInr}"))
 QUICK_DEPOSIT_AMOUNTS: list[int] = ${JSON.stringify(config.quickDepositAmounts.includes(1000) ? config.quickDepositAmounts : [...config.quickDepositAmounts, 1000])}
+DEFAULT_HIDDEN_SERVICES: list[int] = [12624, 12928]
 SECRET_ADMIN_CODE: str = os.getenv("SECRET_ADMIN_CODE", "7872").strip()
 
 DB_PATH: str = os.getenv("DB_PATH", "smm_bot.db").strip()
 BRAND_LOGO_PATH: str = os.path.abspath(os.getenv("BRAND_LOGO_PATH", "brand_logo.png"))
 
-# Granular Split Admin Powers (Super Owner can toggle per-admin)
+# Granular Split Admin Powers (Super Owner can toggle per-admin — 18 Powers)
 ALL_ADMIN_POWERS: list[tuple[str, str]] = [
     ("orders",          "Manual Order Queue & Fulfillment"),
-    ("catalog",         "Sync SMMVault, Margin & Waiting Time"),
+    ("catalog",         "Sync Catalog, Margins & Pin/Hide"),
     ("service_control", "Stop / Restart Bot Services"),
-    ("wallet",          "Add / Cut Balance & Pending UPI"),
+    ("wallet",          "Add/Cut Coins, Pending UPI & Stats"),
+    ("coins_economy",   "Credit Rate, Packs & Fair Revalue"),
+    ("deposit_tiers",   "Deposit Volume Bonus Tiers"),
+    ("flash_offers",    "Flash / Festival Offers & Broadcast"),
+    ("checkin",         "Daily Check-In & Streak Rewards"),
+    ("transfers",       "Coin Transfer & Fee % Settings"),
+    ("diamond_store",   "Exclusive Referral Diamond Store"),
+    ("promos",          "Promo Codes & User Gift Buy"),
+    ("referral",        "Referral Bonus, VIP & Welcome Gift"),
     ("users",           "User Lookup, Ban & Export Users"),
     ("fsub",            "Force-Subscribe Channels & Groups"),
-    ("promos",          "Promo / Gift Codes & Broadcast"),
-    ("referral",        "Referral Bonus & VIP Target"),
     ("broadcast",       "Targeted Broadcasts"),
-    ("emojis",          "Edit 3D Custom Emojis & Intro"),
+    ("emojis",          "3D Emojis, Support ID & Intro"),
     ("log_channel",     "Log Channel & Receipt Logo"),
     ("backup_channel",  "Backup Channel, Auto-Backup & Revive"),
 ]
@@ -1254,7 +1261,7 @@ class Database:
             "vip_deposit_discount_pct": "8.0",
             "app_margins_json": "{}",
             "pinned_services_json": "[]",
-            "hidden_services_json": "[]",
+            "hidden_services_json": json.dumps(config.DEFAULT_HIDDEN_SERVICES),
             "last_daily_report_date": "",
             "last_update_id": "0",
             "pending_update_chat_id": "0",
@@ -1280,6 +1287,7 @@ class Database:
         )
         self.conn.commit()
         self._migrate_legacy_support_placeholder()
+        self._apply_default_hidden_services()
         self._migrate_inr_to_coins_if_needed()
         self._upgrade_legacy_emojis_if_needed()
         self.reclassify_cached_services()
@@ -1292,6 +1300,15 @@ class Database:
             cur_val = self.get_setting(k, "").strip().lstrip("@")
             if not cur_val or cur_val.lower() == "smmvault_support":
                 self.set_setting(k, default_sup)
+
+    def _apply_default_hidden_services(self) -> None:
+        """One-time safe migration: merge default hidden service IDs (#12624, #12928) into existing hidden_services_json."""
+        if self.get_setting("default_hidden_v1_applied", "") == "1":
+            return
+        cur_hidden = self.get_hidden_services()
+        merged = sorted(cur_hidden | set(config.DEFAULT_HIDDEN_SERVICES))
+        self.set_setting("hidden_services_json", json.dumps(merged))
+        self.set_setting("default_hidden_v1_applied", "1")
 
     def _migrate_inr_to_coins_if_needed(self) -> None:
         """One-time safe upgrade: convert legacy INR balances/orders/deposits to Coins without losing value."""
@@ -2273,9 +2290,11 @@ class Database:
 
     def count_services(self) -> int:
         hidden = self.get_hidden_services()
-        row = self.conn.execute("SELECT COUNT(*) AS c FROM services_cache").fetchone()
-        total = int(row["c"]) if row else 0
-        return max(0, total - len(hidden))
+        if not hidden:
+            row = self.conn.execute("SELECT COUNT(*) AS c FROM services_cache").fetchone()
+            return int(row["c"]) if row else 0
+        rows = self.conn.execute("SELECT service_id FROM services_cache").fetchall()
+        return sum(1 for r in rows if int(r["service_id"]) not in hidden)
 
     # ---------- FamGateway Deposits (Wallet + User Gift Cards + Tier/Flash Bonuses) ----------
     def create_deposit(
@@ -3915,7 +3934,7 @@ echo "  Status    : sudo systemctl status \${SERVICE_NAME}"
     { path: 'memory_backup.py', language: 'python', description: 'Full JSON memory export & schema-safe revive engine (users, orders, settings & logo)', content: memoryBackupPy },
     { path: 'smm_sync.py', language: 'python', description: 'Read-only SMMVault catalog fetcher (action=services ONLY), per-app margins & VIP discounts', content: smmSyncPy },
     { path: 'database.py', language: 'python', description: 'SQLite WAL database for wallets, split-power admins, VIP tiers, per-app margins, pins & refills', content: databasePy },
-    { path: 'config.py', language: 'python', description: 'IST clock helpers, env config, 12 split admin powers & 3D custom emoji registry', content: configPy },
+    { path: 'config.py', language: 'python', description: 'IST clock helpers, env config, 18 split admin powers & 3D custom emoji registry', content: configPy },
     { path: 'requirements.txt', language: 'text', description: 'Python dependencies (httpx, python-dotenv, famgateway, qrcode, Pillow)', content: requirements },
     { path: '.env.example', language: 'env', description: 'Environment variables template for Bot Token, Owner ID, SMMVault & FamGateway', content: envExample },
     { path: 'install_service.sh', language: 'text', description: '1-command EC2 24/7 systemd auto-restart installer script', content: installServiceSh },

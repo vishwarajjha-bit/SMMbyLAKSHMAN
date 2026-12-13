@@ -291,10 +291,10 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         rows: list[list[dict[str, Any]]] = []
         for svc in favs[:10]:
             rate_coins, _, _, _ = self._user_service_rate(user, svc)
-            lines.append(f"• ⭐ <b>#{svc['service_id']}</b> — {config.fmt_coins(rate_coins)} {esc_html(cn)}/1K\n  {esc_html(svc['name'][:52])}")
+            lines.append(f"• ⭐ <b>#{svc['service_id']}</b> — {esc_html(self.db.fmt_coins(rate_coins))}/1K\n  {esc_html(svc['name'][:52])}")
             rows.append([
                 btn(
-                    f"⭐ #{svc['service_id']} · {config.fmt_coins(rate_coins)} {cn}/1K — {svc['name'][:20]}",
+                    f"⭐ #{svc['service_id']} · {self.db.fmt_coins(rate_coins)}/1K — {svc['name'][:20]}",
                     callback_data=f"svc:{svc['service_id']}:{svc['app_key']}:{svc['sub_key']}",
                     style="primary",
                 )
@@ -384,10 +384,10 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         for svc in items:
             rate_coins, _, _, _ = self._user_service_rate(user, svc)
             refill_txt = " | Refill" if svc["refill"] else ""
-            lines.append(f"• <b>#{svc['service_id']}</b> — {config.fmt_coins(rate_coins)} {esc_html(cn)}/1K{refill_txt}\n  {esc_html(svc['name'][:54])}")
+            lines.append(f"• <b>#{svc['service_id']}</b> — {esc_html(self.db.fmt_coins(rate_coins))}/1K{refill_txt}\n  {esc_html(svc['name'][:54])}")
             rows.append([
                 btn(
-                    f"#{svc['service_id']} • {config.fmt_coins(rate_coins)} {cn}/1K — {svc['name'][:22]}",
+                    f"#{svc['service_id']} • {self.db.fmt_coins(rate_coins)}/1K — {svc['name'][:22]}",
                     callback_data=f"svc:{svc['service_id']}:{svc['app_key']}:{svc['sub_key']}",
                     style="success",
                     emojis=emojis,
@@ -623,10 +623,10 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         for svc in chunk:
             _, rate_coins = calculate_selling_rate_coins(float(svc["provider_rate"]), margin, mult, disc["discount_pct"], cpr)
             refill_txt = " | Refill" if svc["refill"] else ""
-            lines.append(f"• <b>#{svc['service_id']}</b> — {config.fmt_coins(rate_coins)} {esc_html(cn)}/1K{refill_txt}\n  {esc_html(svc['name'][:58])}")
+            lines.append(f"• <b>#{svc['service_id']}</b> — {esc_html(self.db.fmt_coins(rate_coins))}/1K{refill_txt}\n  {esc_html(svc['name'][:58])}")
             rows.append([
                 btn(
-                    f"#{svc['service_id']} • {config.fmt_coins(rate_coins)} {cn}/1K — {svc['name'][:22]}",
+                    f"#{svc['service_id']} • {self.db.fmt_coins(rate_coins)}/1K — {svc['name'][:22]}",
                     callback_data=f"svc:{svc['service_id']}:{app_key}:{sub_key}",
                     style="primary",
                     emojis=emojis,
@@ -722,7 +722,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             b_tag = f" (+{b_pct:g}%)" if b_pct > 0 else ""
             rows.append([
                 btn(
-                    f"₹{config.fmt_num(amt)} -> {config.fmt_coins(brk['total_coins'])} {cn}{b_tag}",
+                    f"₹{config.fmt_num(amt)} -> {self.db.fmt_coins(brk['total_coins'])}{b_tag}",
                     callback_data=f"dep:amt:{config.fmt_num(amt)}",
                     style="success",
                     emojis=emojis,
@@ -2054,7 +2054,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                         ],
                     ),
                     reply_markup=markup([
-                        [btn(f"Pay ₹{config.fmt_num(need_inr)} -> +{config.fmt_coins(self.db.inr_to_coins(need_inr))} {self.db.get_coin_name()}", callback_data=f"dep:amt:{config.fmt_num(need_inr)}", style="success", emojis=emojis, icon_key="wallet")],
+                        [btn(f"Pay ₹{config.fmt_num(need_inr)} -> +{self.db.fmt_coins(self.db.inr_to_coins(need_inr))}", callback_data=f"dep:amt:{config.fmt_num(need_inr)}", style="success", emojis=emojis, icon_key="wallet")],
                         [btn("All Deposit Packs", callback_data="menu:deposit", style="primary", emojis=emojis, icon_key="star"), btn("Main Menu", callback_data="menu:home", style="danger")],
                     ]),
                 )
@@ -2097,7 +2097,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                 rate_coins, _, _, _ = self._user_service_rate(user, s)
                 rows.append([
                     btn(
-                        f"#{s['service_id']} • {config.fmt_coins(rate_coins)} {cn}/1K — {s['name'][:22]}",
+                        f"#{s['service_id']} • {self.db.fmt_coins(rate_coins)}/1K — {s['name'][:22]}",
                         callback_data=f"svc:{s['service_id']}:{s['app_key']}:{s['sub_key']}",
                         style="primary",
                         emojis=emojis,
