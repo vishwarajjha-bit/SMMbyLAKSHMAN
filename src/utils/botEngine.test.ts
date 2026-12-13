@@ -266,6 +266,7 @@ test('buildPythonBotFiles generates 15-file enterprise bundle with Dynamic Coins
   assert.match(adminPy, /adm:intro_duration/);
   assert.match(adminPy, /adm:intro_preview/);
   assert.match(adminPy, /adm:intro_reset/);
+  assert.match(adminPy, /def _serialize_intro_html/);
   assert.match(botPy, /async def _preload_user_pfp/);
   assert.match(botPy, /asyncio\.create_task\(self\._preload_user_pfp\(user_id\)\)/);
   assert.match(botPy, /preloaded_dp_id=preloaded_dp_id/);

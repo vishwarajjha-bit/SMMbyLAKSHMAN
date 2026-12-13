@@ -81,6 +81,64 @@ def _parse_emoji_input(message: dict[str, Any], cur_fallback: str = "✨") -> tu
     return None
 
 
+def _serialize_intro_html(message: dict[str, Any]) -> str | None:
+    """Serialize a full single-line or multi-line Telegram intro message preserving ALL Premium custom emojis."""
+    raw_orig = message.get("text") or message.get("caption") or ""
+    stripped = raw_orig.strip()
+    if not stripped or stripped.startswith("/"):
+        return None
+
+    entities = message.get("entities") or message.get("caption_entities") or []
+    custom_ents = sorted(
+        [e for e in entities if e.get("type") == "custom_emoji" and e.get("custom_emoji_id")],
+        key=lambda e: int(e.get("offset", 0)),
+    )
+    if custom_ents:
+        raw16 = raw_orig.encode("utf-16-le")
+        total_u16 = len(raw16) // 2
+        out: list[str] = []
+        cursor = 0
+        for ent in custom_ents:
+            off = max(cursor, min(total_u16, int(ent.get("offset", 0))))
+            ln = max(0, int(ent.get("length", 0)))
+            end = min(total_u16, off + ln)
+            if off > cursor:
+                out.append(esc_html(raw16[cursor * 2 : off * 2].decode("utf-16-le", errors="ignore")))
+            cid = str(ent["custom_emoji_id"]).strip()
+            fb = raw16[off * 2 : end * 2].decode("utf-16-le", errors="ignore") or "✨"
+            out.append(f'<tg-emoji emoji-id="{cid}">{esc_html(fb)}</tg-emoji>')
+            cursor = end
+        if cursor < total_u16:
+            out.append(esc_html(raw16[cursor * 2 :].decode("utf-16-le", errors="ignore")))
+        result = "".join(out).strip()
+        return result or None
+
+    # Support one or multiple pasted <tg-emoji emoji-id="...">...</tg-emoji> tags
+    tag_matches = list(_TG_EMOJI_TAG_RE.finditer(raw_orig))
+    if tag_matches:
+        out_tags: list[str] = []
+        pos = 0
+        for m in tag_matches:
+            if m.start() > pos:
+                out_tags.append(esc_html(raw_orig[pos : m.start()]))
+            cid = m.group(1).strip()
+            fb = (m.group(2) or "✨").strip() or "✨"
+            out_tags.append(f'<tg-emoji emoji-id="{cid}">{esc_html(fb)}</tg-emoji>')
+            pos = m.end()
+        if pos < len(raw_orig):
+            out_tags.append(esc_html(raw_orig[pos:]))
+        result = "".join(out_tags).strip()
+        return result or None
+
+    # Support one or multiple raw 10+ digit Custom Emoji IDs separated by spaces
+    tokens = stripped.split()
+    if tokens and all(t.isdigit() and len(t) >= 10 for t in tokens):
+        return "".join(f'<tg-emoji emoji-id="{t}">✨</tg-emoji>' for t in tokens)
+
+    # Normal Unicode emoji(s) or short banner text
+    return esc_html(stripped[:256])
+
+
 class AdminHandlersMixin:
     """Mixin inherited by SmmVaultEnterpriseBot."""
 
@@ -2499,19 +2557,15 @@ class AdminHandlersMixin:
                 await self._show_intro_menu(chat_id, None)
                 return True
 
-            parsed_intro = _parse_emoji_input(message, "✨")
-            if not parsed_intro:
+            intro_html = _serialize_intro_html(message)
+            if not intro_html:
                 await self.api.send_message(
                     chat_id,
-                    quote("Send a valid <b>Sticker</b>, <b>Premium 3D Custom Emoji</b>, <b>Emoji ID</b>, or <b>Normal Emoji</b>."),
+                    quote("Send a valid <b>Sticker</b>, <b>Premium 3D Custom Emoji(s)</b> (single or full banner line!), <b>Emoji ID(s)</b>, or <b>Normal Emoji(s)</b>."),
                 )
                 return True
             self.states.pop(user_id, None)
-            new_cid, new_fb = parsed_intro
-            if new_cid:
-                self.db.set_setting("start_intro_emoji", f'<tg-emoji emoji-id="{new_cid}">{esc_html(new_fb)}</tg-emoji>')
-            else:
-                self.db.set_setting("start_intro_emoji", esc_html(new_fb))
+            self.db.set_setting("start_intro_emoji", intro_html)
             self.db.set_setting("start_intro_sticker_id", "")
             await self._show_intro_menu(chat_id, None)
             return True
