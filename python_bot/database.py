@@ -160,6 +160,7 @@ class Database:
             "currency_multiplier": str(config.DEFAULT_CURRENCY_MULTIPLIER),
             "coins_per_inr": str(config.DEFAULT_COINS_PER_INR),
             "coin_name": config.DEFAULT_COIN_NAME,
+            "fair_revalue_wallets": "1",
             "deposit_packs_json": json.dumps(config.QUICK_DEPOSIT_AMOUNTS),
             "waiting_period": config.DEFAULT_WAITING_PERIOD,
             "welcome_bonus": "0.0",
@@ -373,6 +374,79 @@ class Database:
 
     def get_coins_per_inr(self) -> float:
         return max(0.01, self.get_float("coins_per_inr", config.DEFAULT_COINS_PER_INR))
+
+    def is_fair_revalue_enabled(self) -> bool:
+        return self.get_int("fair_revalue_wallets", 1) == 1
+
+    def update_coins_per_inr(self, new_rate: float, revalue_wallets: bool | None = None) -> dict[str, Any]:
+        """Atomically update coins_per_inr and fairly revalue all user wallets to preserve exact INR value.
+
+        - If Coin price increases (fewer coins per ₹100, new_rate < old_rate), wallet Coins decrease proportionally.
+        - If Coin price decreases (more coins per ₹100, new_rate > old_rate), wallet Coins increase proportionally.
+        - Pending unpaid UPI deposits are also synced to the new live rate.
+        """
+        old_rate = self.get_coins_per_inr()
+        clean_rate = round(max(0.01, min(1000000.0, float(new_rate))), 4)
+        do_revalue = self.is_fair_revalue_enabled() if revalue_wallets is None else bool(revalue_wallets)
+        cur = self.conn.cursor()
+        cur.execute(
+            "INSERT INTO settings (key, value) VALUES ('coins_per_inr', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (str(clean_rate),),
+        )
+
+        if abs(clean_rate - old_rate) < 1e-9:
+            self.conn.commit()
+            return {
+                "changed": False,
+                "revalued": False,
+                "old_rate": old_rate,
+                "new_rate": clean_rate,
+                "ratio": 1.0,
+                "direction": "unchanged",
+                "users_revalued": 0,
+                "pending_deposits_updated": 0,
+                "old_total_coins": 0.0,
+                "new_total_coins": 0.0,
+                "preserved_inr": 0.0,
+                "affected_users": [],
+            }
+
+        ratio = clean_rate / old_rate
+        cur.execute(
+            "UPDATE deposits SET coins_credited = ROUND(amount * ?, 2) WHERE status = 'pending'",
+            (clean_rate,),
+        )
+        pending_deps_updated = int(cur.rowcount or 0)
+
+        affected_users: list[tuple[int, float, float]] = []
+        old_total = 0.0
+        new_total = 0.0
+        if do_revalue:
+            rows = cur.execute("SELECT user_id, balance FROM users WHERE balance > 0").fetchall()
+            for r in rows:
+                uid = int(r["user_id"])
+                old_bal = float(r["balance"])
+                new_bal = round(old_bal * ratio, 4)
+                old_total += old_bal
+                new_total += new_bal
+                affected_users.append((uid, round(old_bal, 2), round(new_bal, 2)))
+            cur.execute("UPDATE users SET balance = ROUND(balance * ?, 4) WHERE balance > 0", (ratio,))
+
+        self.conn.commit()
+        return {
+            "changed": True,
+            "revalued": do_revalue,
+            "old_rate": old_rate,
+            "new_rate": clean_rate,
+            "ratio": ratio,
+            "direction": "price_up" if clean_rate < old_rate else "price_down",
+            "users_revalued": len(affected_users),
+            "pending_deposits_updated": pending_deps_updated,
+            "old_total_coins": round(old_total, 2),
+            "new_total_coins": round(new_total, 2),
+            "preserved_inr": round(old_total / old_rate, 2) if old_total > 0 else 0.0,
+            "affected_users": affected_users,
+        }
 
     def get_coin_name(self) -> str:
         return (self.get_setting("coin_name", config.DEFAULT_COIN_NAME) or "Coins").strip()
@@ -866,13 +940,13 @@ class Database:
         coins_to_deduct = round(float(charged_coins), 2) if charged_coins is not None else self.inr_to_coins(charged_amount)
         cur = self.conn.cursor()
         user = cur.execute("SELECT balance FROM users WHERE user_id = ?", (user_id,)).fetchone()
-        if not user or float(user["balance"]) < coins_to_deduct:
+        if not user or round(float(user["balance"]), 2) + 1e-6 < round(coins_to_deduct, 2):
             return None
 
         now = config.full_date_ist()
         profit = round(charged_amount - provider_cost, 2)
         cur.execute(
-            "UPDATE users SET balance = ROUND(balance - ?, 2), total_spent = ROUND(total_spent + ?, 2), orders_count = orders_count + 1 WHERE user_id = ?",
+            "UPDATE users SET balance = MAX(0.0, ROUND(balance - ?, 4)), total_spent = ROUND(total_spent + ?, 2), orders_count = orders_count + 1 WHERE user_id = ?",
             (coins_to_deduct, coins_to_deduct, user_id),
         )
         temp_code = f"TMP-{user_id}-{int(config.now_ist().timestamp())}"
@@ -932,16 +1006,25 @@ class Database:
             "UPDATE orders SET status = ?, updated_at = ? WHERE order_code = ?",
             (new_status, config.full_date_ist(), order_code),
         )
+        refund_coins_out = 0.0
         if new_status == "refunded":
-            refund_coins = float(order.get("charged_coins") or 0.0)
-            if refund_coins <= 0:
-                refund_coins = self.inr_to_coins(float(order["charged_amount"]))
+            charged_inr = float(order.get("charged_amount") or 0.0)
+            if self.is_fair_revalue_enabled() and charged_inr > 0:
+                refund_coins = self.inr_to_coins(charged_inr)
+            else:
+                refund_coins = float(order.get("charged_coins") or 0.0)
+                if refund_coins <= 0:
+                    refund_coins = self.inr_to_coins(charged_inr)
+            refund_coins_out = refund_coins
             cur.execute(
-                "UPDATE users SET balance = ROUND(balance + ?, 2) WHERE user_id = ?",
+                "UPDATE users SET balance = ROUND(balance + ?, 4) WHERE user_id = ?",
                 (refund_coins, int(order["user_id"])),
             )
         self.conn.commit()
-        return self.get_order_by_code(order_code)
+        updated = self.get_order_by_code(order_code)
+        if updated and new_status == "refunded":
+            updated["refunded_coins"] = refund_coins_out
+        return updated
 
     def mark_order_refill_requested(self, order_code: str) -> dict[str, Any] | None:
         now = config.full_date_ist()

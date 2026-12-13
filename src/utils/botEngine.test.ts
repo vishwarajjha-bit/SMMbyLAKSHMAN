@@ -5,6 +5,7 @@ import {
   calculateSellingRate,
   coinsToInr,
   inrToCoins,
+  revalueWalletBalance,
   validateOrderInput,
 } from './botEngine';
 import { buildPythonBotFiles } from './pythonTemplates';
@@ -17,6 +18,21 @@ test('inrToCoins and coinsToInr convert cleanly at dynamic exchange rates', () =
   assert.equal(inrToCoins(100, 150), 15000);
   assert.equal(coinsToInr(13000, 130), 100);
   assert.equal(coinsToInr(7500, 150), 50);
+});
+
+test('revalueWalletBalance preserves exact INR purchasing power when Coin price increases or decreases', () => {
+  // Coin price increased: ₹100 = 13,000 Coins -> ₹100 = 10,000 Coins (fewer coins per ₹100 -> wallet coins decrease)
+  assert.equal(revalueWalletBalance(13000, 130, 100), 10000);
+  assert.equal(revalueWalletBalance(32500, 130, 100), 25000);
+
+  // Coin price decreased: ₹100 = 13,000 Coins -> ₹100 = 20,000 Coins (more coins per ₹100 -> wallet coins increase)
+  assert.equal(revalueWalletBalance(13000, 130, 200), 20000);
+  assert.equal(revalueWalletBalance(32500, 130, 200), 50000);
+
+  // Round-trip & zero balance safety
+  const down = revalueWalletBalance(32500, 130, 100);
+  assert.equal(revalueWalletBalance(down, 100, 130), 32500);
+  assert.equal(revalueWalletBalance(0, 130, 200), 0);
 });
 
 test('calculateSellingRate applies profit margin, currency multiplier, and live coins rate accurately', () => {
@@ -123,9 +139,13 @@ test('buildPythonBotFiles generates 15-file enterprise bundle with Dynamic Coins
   assert.match(dbPy, /coins_credited/);
   assert.match(dbPy, /charged_coins/);
   assert.match(dbPy, /_migrate_inr_to_coins_if_needed/);
+  assert.match(dbPy, /update_coins_per_inr/);
+  assert.match(dbPy, /fair_revalue_wallets/);
   assert.match(smmSync, /calculate_order_pricing_coins/);
   assert.match(adminPy, /adm:coin_settings/);
   assert.match(adminPy, /adm:set_coin_rate/);
+  assert.match(adminPy, /adm:toggle_fair_reval/);
+  assert.match(adminPy, /adm:notify_reval/);
   assert.match(adminPy, /adm:set_dep_packs/);
   assert.match(adminPy, /adm:set_coin_name/);
   assert.match(receiptPy, /coins_credited/);

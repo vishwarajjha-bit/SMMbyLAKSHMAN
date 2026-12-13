@@ -509,11 +509,70 @@ class AdminHandlersMixin:
             await self._show_coin_settings(chat_id, msg_id)
             return True
 
+        if action == "toggle_fair_reval" and self._can(user_id, "wallet"):
+            new_val = "0" if self.db.is_fair_revalue_enabled() else "1"
+            self.db.set_setting("fair_revalue_wallets", new_val)
+            await self.api.answer_callback(cb_id, f"Fair Wallet Auto-Revalue {'ENABLED' if new_val == '1' else 'DISABLED'}")
+            await self._show_coin_settings(chat_id, msg_id)
+            return True
+
+        if action == "notify_reval" and self._can(user_id, "wallet"):
+            cache = getattr(self, "_last_reval_by_admin", {})
+            summary = cache.pop(user_id, None)
+            if not summary or not summary.get("affected_users"):
+                await self.api.answer_callback(cb_id, "No recent revaluation batch to notify.", show_alert=True)
+                return True
+            await self.api.answer_callback(cb_id, f"Notifying {len(summary['affected_users'])} users...")
+            cn = self.db.get_coin_name()
+            old_r100 = round(100 * summary["old_rate"], 2)
+            new_r100 = round(100 * summary["new_rate"], 2)
+            direction_note = (
+                f"{cn} price increased — your {cn} count adjusted down, while your exact ₹ value stays 100% same."
+                if summary["direction"] == "price_up"
+                else f"{cn} price decreased — your {cn} count adjusted up, so your exact ₹ value stays 100% same."
+            )
+            sent = 0
+            for uid, old_b, new_b in summary["affected_users"]:
+                inr_val = round(old_b / summary["old_rate"], 2)
+                try:
+                    await self.api.send_message(
+                        uid,
+                        premium_card(
+                            emojis,
+                            "wallet",
+                            f"Fair Wallet Auto-Adjusted ({cn})",
+                            [
+                                f"Rate Updated: <b>₹100 = {self.db.fmt_coins(old_r100)}</b> → <b>₹100 = {self.db.fmt_coins(new_r100)}</b>",
+                                f"Your Wallet: <b>{self.db.fmt_coins(old_b)}</b> → <b>{self.db.fmt_coins(new_b)}</b>",
+                                f"Protected Value: <b>₹{inr_val:.2f}</b> (100% Unchanged)",
+                                "",
+                                direction_note,
+                            ],
+                        ),
+                    )
+                    sent += 1
+                    await asyncio.sleep(0.04)
+                except Exception:
+                    pass
+            await self._send_or_edit(
+                chat_id,
+                msg_id,
+                premium_card(emojis, "check", "Revaluation Notice Sent", [f"Notified <b>{sent}/{len(summary['affected_users'])}</b> users about their fair wallet adjustment."]),
+                markup([[btn("Credit Settings", callback_data="adm:coin_settings", style="primary"), btn("Admin Room", callback_data="adm:home", style="primary")]]),
+            )
+            return True
+
         if action == "set_coin_rate" and self._can(user_id, "wallet"):
             await self.api.answer_callback(cb_id)
             self.states[user_id] = {"step": "adm_coin_rate"}
             cn = self.db.get_coin_name()
             cur_rate = self.db.get_coins_per_inr()
+            fair_on = self.db.is_fair_revalue_enabled()
+            fair_hint = (
+                f"Fair Auto-Revalue: <b>ON ✅</b> — All existing user wallets will automatically re-scale to keep exact ₹ value (price ↑ → fewer {cn}, price ↓ → more {cn})."
+                if fair_on
+                else "Fair Auto-Revalue: <b>OFF</b> — Existing user wallet balances will remain unchanged."
+            )
             await self._send_or_edit(
                 chat_id,
                 msg_id,
@@ -523,12 +582,14 @@ class AdminHandlersMixin:
                     f"Set {cn} Exchange Rate",
                     [
                         f"Current Rate: <b>₹100 = {self.db.fmt_coins(round(100 * cur_rate, 2))}</b> ({config.fmt_num(cur_rate)}/₹)",
-                        "Send either <code>INR COINS</code> OR a single number for Coins per ₹1:",
-                        "• <code>100 13000</code> (₹100 = 13,000 Coins)",
-                        "• <code>100 15000</code> (₹100 = 15,000 Coins)",
-                        "• <code>130</code> (130 Coins per ₹1)",
+                        fair_hint,
+                        "",
+                        f"Send either <code>INR {cn.upper()}</code> OR a single number for {cn} per ₹1:",
+                        f"• <code>100 10000</code> (price up → ₹100 = 10,000 {cn})",
+                        f"• <code>100 13000</code> (default → ₹100 = 13,000 {cn})",
+                        f"• <code>100 20000</code> (price down → ₹100 = 20,000 {cn})",
                     ],
-                    footer="All deposit packs, catalog prices & order charges recalculate automatically!",
+                    footer="All deposit packs, catalog prices, order charges & wallets update fairly in one step!",
                 ),
                 markup([[btn("Cancel", callback_data="adm:coin_settings", style="danger")]]),
             )
@@ -1226,10 +1287,52 @@ class AdminHandlersMixin:
             except Exception:
                 await self.api.send_message(chat_id, quote("Send <code>100 13000</code> (INR COINS) or <code>130</code> (Coins per ₹1)."))
                 return True
-            self.db.set_setting("coins_per_inr", new_rate)
+            summary = self.db.update_coins_per_inr(new_rate)
             self.states.pop(user_id, None)
-            await self.send_log("#CREDIT_RATE_UPDATED", "fire", self.db.get_user(user_id), [("New Rate", f"₹100 = {self.db.fmt_coins(round(100 * new_rate, 2))} ({config.fmt_num(new_rate)}/₹)")])
-            await self._show_coin_settings(chat_id, None)
+            cn = self.db.get_coin_name()
+            old_r100 = round(100 * summary["old_rate"], 2)
+            new_r100 = round(100 * summary["new_rate"], 2)
+            dir_label = (
+                f"{cn} Price Increased (Wallets Scaled Down)"
+                if summary["direction"] == "price_up"
+                else (f"{cn} Price Decreased (Wallets Scaled Up)" if summary["direction"] == "price_down" else "Unchanged")
+            )
+            log_fields = [
+                ("Old Rate", f"₹100 = {self.db.fmt_coins(old_r100)} ({config.fmt_num(summary['old_rate'])}/₹)"),
+                ("New Rate", f"₹100 = {self.db.fmt_coins(new_r100)} ({config.fmt_num(summary['new_rate'])}/₹)"),
+                ("Adjustment", dir_label),
+                ("Fair Revalue", f"{'ON' if summary['revalued'] else 'OFF'} ({summary['users_revalued']} wallets)"),
+            ]
+            if summary["revalued"] and summary["users_revalued"] > 0:
+                log_fields.append(("Wallets Pool", f"{self.db.fmt_coins(summary['old_total_coins'])} → {self.db.fmt_coins(summary['new_total_coins'])} (₹{summary['preserved_inr']:.2f} preserved)"))
+            await self.send_log("#CREDIT_RATE_REVALUED" if summary["revalued"] else "#CREDIT_RATE_UPDATED", "fire", self.db.get_user(user_id), log_fields)
+
+            lines = [
+                f"Old Rate: <b>₹100 = {self.db.fmt_coins(old_r100)}</b>",
+                f"New Rate: <b>₹100 = {self.db.fmt_coins(new_r100)}</b> ({config.fmt_num(summary['new_rate'])}/₹)",
+                f"Direction: <b>{esc_html(dir_label)}</b>",
+            ]
+            rows: list[list[dict[str, Any]]] = []
+            if summary["revalued"] and summary["users_revalued"] > 0:
+                if not hasattr(self, "_last_reval_by_admin"):
+                    self._last_reval_by_admin = {}
+                self._last_reval_by_admin[user_id] = summary
+                lines.extend([
+                    "",
+                    f"<b>Fair Wallet Auto-Revaluation Complete:</b>",
+                    f"• Active Wallets Adjusted: <b>{summary['users_revalued']}</b>",
+                    f"• Total Pool: <b>{self.db.fmt_coins(summary['old_total_coins'])}</b> → <b>{self.db.fmt_coins(summary['new_total_coins'])}</b>",
+                    f"• Exact ₹ Value Preserved: <b>₹{summary['preserved_inr']:,.2f}</b> (100% Fair)",
+                ])
+                if summary["pending_deposits_updated"] > 0:
+                    lines.append(f"• Pending UPI Deposits Synced: <b>{summary['pending_deposits_updated']}</b>")
+                rows.append([btn(f"Notify {summary['users_revalued']} Revalued Users", callback_data="adm:notify_reval", style="success", emojis=emojis, icon_key="fire")])
+            elif summary["revalued"]:
+                lines.append("No users currently hold a non-zero wallet balance to revalue.")
+            else:
+                lines.append("Fair Wallet Auto-Revalue is OFF — existing wallet balances were not modified.")
+            rows.append([btn("Credit Settings", callback_data="adm:coin_settings", style="primary"), btn("Admin Room", callback_data="adm:home", style="primary")])
+            await self.api.send_message(chat_id, premium_card(emojis, "check", f"{cn} Rate Updated & Revalued", lines), reply_markup=markup(rows))
             return True
 
         if step == "adm_dep_packs":
@@ -1754,7 +1857,16 @@ class AdminHandlersMixin:
             msg = premium_card(emojis, "check", f"Order #{order['order_code']} Completed!", [f"Service: <b>{esc_html(order['service_name'])}</b>", f"Quantity: <b>{order['quantity']:,}</b>", "Delivery is complete. Thank you for ordering with us!"])
         else:
             bal = self.db.get_user(int(order["user_id"]))["balance"]
-            msg = premium_card(emojis, "cross", f"Order #{order['order_code']} Refunded", [f"Refunded: <b>+{self.db.fmt_coins(o_coins)}</b> to your wallet.", f"Updated Balance: <b>{self.db.fmt_coins(bal)}</b>"])
+            ref_coins = float(order.get("refunded_coins") or o_coins)
+            msg = premium_card(
+                emojis,
+                "cross",
+                f"Order #{order['order_code']} Refunded",
+                [
+                    f"Refunded: <b>+{self.db.fmt_coins(ref_coins)}</b> (₹{order['charged_amount']:.2f} fair value at current rate).",
+                    f"Updated Balance: <b>{self.db.fmt_coins(bal)}</b>",
+                ],
+            )
         try:
             await self.api.send_message(int(order["user_id"]), msg)
         except Exception:
@@ -1785,10 +1897,12 @@ class AdminHandlersMixin:
         rate = self.db.get_coins_per_inr()
         cn = self.db.get_coin_name()
         packs = self.db.get_deposit_packs()
+        fair_on = self.db.is_fair_revalue_enabled()
         lines = [
             f"Currency Label: <b>{esc_html(cn)}</b>",
             f"Exchange Rate: <b>₹1 = {self.db.fmt_coins(rate)}</b> | <b>₹100 = {self.db.fmt_coins(round(100 * rate, 2))}</b>",
             f"Global Margin: <b>+{self.db.get_margin_percent():g}%</b> (auto-applied to all {cn} prices)",
+            f"Fair Wallet Auto-Revalue: <b>{'ON ✅ (Exact ₹ value preserved)' if fair_on else 'OFF ❌'}</b>",
             "",
             "<b>Live Deposit Pack List:</b>",
         ]
@@ -1796,13 +1910,14 @@ class AdminHandlersMixin:
             lines.append(f"• ₹{p:,} → <b>{self.db.fmt_coins(self.db.inr_to_coins(p))}</b>")
         kb = markup([
             [btn(f"Set {cn} Rate (₹ -> {cn})", callback_data="adm:set_coin_rate", style="success", emojis=emojis, icon_key="fire")],
+            [btn(f"Fair Auto-Revalue: {'ON ✅' if fair_on else 'OFF ❌'}", callback_data="adm:toggle_fair_reval", style="success" if fair_on else "danger", emojis=emojis, icon_key="shield")],
             [
                 btn("Edit Deposit Packs", callback_data="adm:set_dep_packs", style="primary", emojis=emojis, icon_key="wallet"),
                 btn("Rename Label", callback_data="adm:set_coin_name", style="primary", emojis=emojis, icon_key="star"),
             ],
             [btn("Back", callback_data="adm:cat:economy", style="danger")],
         ])
-        await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "fire", f"{cn} Pricing & Deposit Packs", lines, footer="Changing the rate immediately updates all deposit buttons, catalog prices & order deductions."), kb)
+        await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "fire", f"{cn} Pricing & Deposit Packs", lines, footer="With Fair Auto-Revalue ON, changing rate scales all existing wallets to keep their exact ₹ value!"), kb)
 
     async def _show_promos_menu(self, chat_id: int, msg_id: int | None, notice: str = "") -> None:
         emojis = self.db.get_emojis()

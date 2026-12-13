@@ -36,6 +36,26 @@ export function coinsToInr(coins: number, coinsPerInr: number = 130): number {
   return roundInr(safeCoins / safeRate);
 }
 
+/**
+ * Revalues an existing Coin balance when the exchange rate (coinsPerInr) changes
+ * so the user's underlying INR purchasing power stays 100% fair and constant.
+ * - Coin price increases (fewer coins per ₹100) -> wallet coins decrease proportionally.
+ * - Coin price decreases (more coins per ₹100) -> wallet coins increase proportionally.
+ */
+export function revalueWalletBalance(
+  balanceCoins: number,
+  oldCoinsPerInr: number,
+  newCoinsPerInr: number,
+): number {
+  const safeBal = Math.max(0, Number.isFinite(balanceCoins) ? balanceCoins : 0);
+  const safeOld = Math.max(0.01, Number.isFinite(oldCoinsPerInr) ? oldCoinsPerInr : 130);
+  const safeNew = Math.max(0.01, Number.isFinite(newCoinsPerInr) ? newCoinsPerInr : 130);
+  if (safeBal === 0 || Math.abs(safeOld - safeNew) < 1e-9) {
+    return roundInr(safeBal);
+  }
+  return roundInr((safeBal * safeNew) / safeOld);
+}
+
 export function formatCoins(coins: number, coinName: string = 'Coins'): string {
   const rounded = roundInr(coins);
   const formatted = Number.isInteger(rounded)

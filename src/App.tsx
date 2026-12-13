@@ -20,6 +20,7 @@ import { DEFAULT_BOT_CONFIG, SMMVAULT_SAMPLE_SERVICES } from './data/smmvaultSer
 import {
   calculateOrderTotal,
   formatCoins,
+  formatInr,
   inrToCoins,
   roundInr,
 } from './utils/botEngine';
@@ -113,7 +114,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabKey>('simulator');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [config, setConfig] = useState<BotConfig>(loadSavedConfig);
-  const [walletBalance, setWalletBalance] = useState<number>(32500);
+  const [walletValueInr, setWalletValueInr] = useState<number>(250);
+  const walletBalance = inrToCoins(walletValueInr, config.coinsPerInr);
   const [orders, setOrders] = useState<SimulatedOrder[]>(INITIAL_ORDERS);
   const [deposits, setDeposits] = useState<SimulatedDeposit[]>(INITIAL_DEPOSITS);
   const [focusedServiceId, setFocusedServiceId] = useState<number | null>(null);
@@ -137,7 +139,7 @@ export default function App() {
 
   const handleDepositCompleted = (amount: number, orderId: string, utr: string) => {
     const coinsCredited = inrToCoins(amount, config.coinsPerInr);
-    setWalletBalance((prev) => roundInr(prev + coinsCredited));
+    setWalletValueInr((prev) => roundInr(prev + amount));
     setDeposits((prev) => [
       {
         orderId,
@@ -191,7 +193,7 @@ export default function App() {
       createdAt: 'Just now',
     };
 
-    setWalletBalance((prev) => roundInr(Math.max(0, prev - pricing.chargedCoins)));
+    setWalletValueInr((prev) => roundInr(Math.max(0, prev - pricing.chargedAmount)));
     setOrders((prev) => [newOrder, ...prev]);
     return { ok: true, order: newOrder };
   };
@@ -202,7 +204,7 @@ export default function App() {
         if (order.id !== orderId) return order;
         if (order.status === 'completed' || order.status === 'refunded') return order;
         if (newStatus === 'refunded') {
-          setWalletBalance((bal) => roundInr(bal + order.chargedCoins));
+          setWalletValueInr((valInr) => roundInr(valInr + order.chargedAmount));
         }
         return { ...order, status: newStatus };
       }),
@@ -512,6 +514,12 @@ export default function App() {
                           }}
                           className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
                         />
+                        <p className="text-[11px] text-slate-500 mt-1.5 font-mono tabular-nums">
+                          Fair Auto-Revalue ON · Wallet {formatInr(walletValueInr)} →{' '}
+                          <span className="font-semibold text-slate-800">
+                            {formatCoins(walletBalance, config.coinName)}
+                          </span>
+                        </p>
                       </div>
                       <div>
                         <label htmlFor="quick-coin-name" className="block text-xs font-medium text-slate-700 mb-1.5">
@@ -541,10 +549,10 @@ export default function App() {
                   <ol className="divide-y divide-slate-100 text-sm">
                     <li className="py-3 first:pt-0">
                       <div className="font-semibold text-slate-900">
-                        01. Dynamic {config.coinName} Economy (₹100 = {inrToCoins(100, config.coinsPerInr).toLocaleString('en-IN')} {config.coinName})
+                        01. Dynamic {config.coinName} Economy + Fair Auto-Revaluation (₹100 = {inrToCoins(100, config.coinsPerInr).toLocaleString('en-IN')} {config.coinName})
                       </div>
                       <p className="text-slate-600 text-xs mt-1 leading-relaxed">
-                        Deposit screen displays live pack buttons (₹50 → {inrToCoins(50, config.coinsPerInr).toLocaleString('en-IN')} {config.coinName}, ₹100 → {inrToCoins(100, config.coinsPerInr).toLocaleString('en-IN')} {config.coinName}, etc.). Admin edits credit rate &amp; packs anytime, and every service charge recalculates automatically from live <strong>Credit Rate + Margin % + VIP Discount</strong>.
+                        Deposit screen displays live pack buttons (₹50 → {inrToCoins(50, config.coinsPerInr).toLocaleString('en-IN')} {config.coinName}, ₹100 → {inrToCoins(100, config.coinsPerInr).toLocaleString('en-IN')} {config.coinName}, etc.). When Admin changes the {config.coinName} rate, all existing user wallets auto-adjust proportionally so every user keeps their exact ₹ purchasing power (price up → fewer {config.coinName}; price down → more {config.coinName}).
                       </p>
                     </li>
                     <li className="py-3">
