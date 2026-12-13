@@ -229,23 +229,23 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                 btn("Best Sellers", callback_data="menu:bestsellers", style="success", emojis=emojis, icon_key="fire"),
             ],
             [
-                btn("⭐ Favorites", callback_data="menu:favorites", style="primary", emojis=emojis, icon_key="star"),
-                btn("💎 Diamond Store", callback_data="menu:dstore", style="success", emojis=emojis, icon_key="crown"),
+                btn("Favorites", callback_data="menu:favorites", style="primary", emojis=emojis, icon_key="star"),
+                btn("Diamond Store", callback_data="menu:dstore", style="success", emojis=emojis, icon_key="diamond"),
             ],
             [
-                btn(f"Add {cn} (UPI)", callback_data="menu:deposit", style="success", emojis=emojis, icon_key="wallet"),
+                btn(f"Add {cn} (UPI)", callback_data="menu:deposit", style="success", emojis=emojis, icon_key="coin"),
                 btn("Daily Check-In", callback_data="menu:checkin", style="primary", emojis=emojis, icon_key="gift"),
             ],
             [
-                btn("My Orders", callback_data="menu:orders", style="primary", emojis=emojis, icon_key="clock"),
-                btn("Search Service", callback_data="menu:search", style="primary", emojis=emojis, icon_key="bolt"),
+                btn("My Orders", callback_data="menu:orders", style="primary", emojis=emojis, icon_key="history"),
+                btn("Search Service", callback_data="menu:search", style="primary", emojis=emojis, icon_key="rocket"),
             ],
             [
-                btn("Wallet & Gifts", callback_data="menu:tools", style="success", emojis=emojis, icon_key="gift"),
-                btn("My Profile & 💎 Ref", callback_data="menu:profile", style="primary", emojis=emojis, icon_key="user"),
+                btn("Wallet & Gifts", callback_data="menu:tools", style="success", emojis=emojis, icon_key="promo"),
+                btn("My Profile & Ref", callback_data="menu:profile", style="primary", emojis=emojis, icon_key="user"),
             ],
             [
-                btn("Help & Guide", callback_data="menu:help", style="primary", emojis=emojis, icon_key="star"),
+                btn("Help & Guide", callback_data="menu:help", style="primary", emojis=emojis, icon_key="guide"),
                 btn("Contact Support", callback_data="menu:support", style="primary", emojis=emojis, icon_key="support"),
             ],
         ]
@@ -332,7 +332,7 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             btn("Invite Friends (+💎)", callback_data="menu:profile", style="success", emojis=emojis, icon_key="crown"),
             btn("Main Menu", callback_data="menu:home", style="danger"),
         ])
-        await self._send_or_edit(chat_id, message_id, premium_card(emojis, "crown", "💎 Exclusive Referral Diamond Store", lines, footer="Free Referral Diamonds can ONLY be redeemed for these curated packages!"), markup(rows))
+        await self._send_or_edit(chat_id, message_id, premium_card(emojis, "diamond", "Exclusive Referral Diamond Store", lines, footer="Free Referral Diamonds can ONLY be redeemed for these curated packages!"), markup(rows))
 
     async def show_wallet_tools_menu(self, chat_id: int, user_id: int, message_id: int | None = None) -> None:
         emojis = self.db.get_emojis()
@@ -530,8 +530,8 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
         )
         kb = markup([
             [
-                btn("💎 Open Diamond Store", callback_data="menu:dstore", style="success", emojis=emojis, icon_key="star"),
-                btn(f"Add {cn} (UPI)", callback_data="menu:deposit", style="primary", emojis=emojis, icon_key="wallet"),
+                btn("Open Diamond Store", callback_data="menu:dstore", style="success", emojis=emojis, icon_key="diamond"),
+                btn(f"Add {cn} (UPI)", callback_data="menu:deposit", style="primary", emojis=emojis, icon_key="coin"),
             ],
             [btn("Wallet Tools & Transfers", callback_data="menu:tools", style="primary", emojis=emojis, icon_key="gift")],
             [btn("Main Menu", callback_data="menu:home", style="danger", emojis=emojis, icon_key="crown")],
@@ -1901,18 +1901,25 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                 await self.run_self_update(chat_id, user_id, force=force_flag)
                 return
 
-        # /getemoji helper for extracting 3D Custom Emoji IDs
+        # /getemoji helper for extracting 3D Custom Emoji IDs (from text, reply, captions, or custom emoji stickers)
         if text.startswith("/getemoji"):
             found: list[str] = []
             for src in (message, message.get("reply_to_message") or {}):
-                for ent in src.get("entities", []):
+                if not isinstance(src, dict):
+                    continue
+                st_obj = src.get("sticker") or {}
+                if isinstance(st_obj, dict) and st_obj.get("custom_emoji_id"):
+                    found.append(str(st_obj["custom_emoji_id"]))
+                for ent in (src.get("entities") or []) + (src.get("caption_entities") or []):
                     if ent.get("type") == "custom_emoji" and ent.get("custom_emoji_id"):
                         found.append(str(ent["custom_emoji_id"]))
-            if found:
-                lines = [f"• <code>{eid}</code>" for eid in found]
+            # Deduplicate while preserving order
+            unique_found = list(dict.fromkeys(found))
+            if unique_found:
+                lines = [f'<tg-emoji emoji-id="{eid}">✨</tg-emoji> <code>{eid}</code>' for eid in unique_found]
                 await self.api.send_message(chat_id, premium_card(emojis, "star", "Extracted 3D Custom Emoji IDs", lines))
             else:
-                await self.api.send_message(chat_id, quote("Reply to a Premium Emoji message with <code>/getemoji</code> or send <code>/getemoji [emoji]</code>."))
+                await self.api.send_message(chat_id, quote("Reply to a Premium Emoji / Sticker with <code>/getemoji</code> or send <code>/getemoji [emoji]</code>."))
             return
 
         if text == "/admin" and self.db.is_admin(user_id):

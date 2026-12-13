@@ -54,6 +54,16 @@ class TelegramAPI:
 
         description = str(data.get("description", "Unknown Telegram API error"))
         if any(h in description.lower() for h in ("custom_emoji", "emoji", "document_invalid", "button_icon")):
+            # Stage 1: If reply_markup has button icons, strip button icons FIRST while preserving <tg-emoji> in text!
+            if "reply_markup" in clean_payload:
+                stage1 = dict(clean_payload)
+                stage1["reply_markup"] = _strip_custom_emojis_from_markup(stage1["reply_markup"])
+                r1 = await self.client.post(f"{self.base_url}/{method}", json=stage1)
+                d1 = r1.json()
+                if d1.get("ok"):
+                    return d1.get("result", {})
+                description = str(d1.get("description", description))
+            # Stage 2: Full strip fallback (strips both <tg-emoji> and button icons)
             fallback_payload = dict(clean_payload)
             if "text" in fallback_payload:
                 fallback_payload["text"] = _strip_tg_emoji_tags(fallback_payload["text"])
@@ -80,15 +90,15 @@ class TelegramAPI:
         file_bytes: bytes,
         mime_type: str,
     ) -> Any:
-        def _build_fields(strip_emojis: bool) -> dict[str, str]:
+        def _build_fields(strip_markup: bool, strip_text: bool) -> dict[str, str]:
             out: dict[str, str] = {}
             for k, v in form_data.items():
                 if v is None:
                     continue
                 if k == "reply_markup":
-                    rm = _strip_custom_emojis_from_markup(v) if strip_emojis else v
+                    rm = _strip_custom_emojis_from_markup(v) if strip_markup else v
                     out[k] = json.dumps(rm)
-                elif k == "caption" and strip_emojis:
+                elif k == "caption" and strip_text:
                     out[k] = _strip_tg_emoji_tags(str(v)) or ""
                 else:
                     out[k] = str(v)
@@ -96,7 +106,7 @@ class TelegramAPI:
 
         resp = await self.client.post(
             f"{self.base_url}/{method}",
-            data=_build_fields(False),
+            data=_build_fields(False, False),
             files={file_field: (filename, file_bytes, mime_type)},
         )
         data = resp.json()
@@ -105,9 +115,19 @@ class TelegramAPI:
 
         desc = str(data.get("description", "Multipart upload error"))
         if any(h in desc.lower() for h in ("custom_emoji", "emoji", "document_invalid", "button_icon")):
+            if form_data.get("reply_markup") is not None:
+                r1 = await self.client.post(
+                    f"{self.base_url}/{method}",
+                    data=_build_fields(True, False),
+                    files={file_field: (filename, file_bytes, mime_type)},
+                )
+                d1 = r1.json()
+                if d1.get("ok"):
+                    return d1.get("result", {})
+                desc = str(d1.get("description", desc))
             retry = await self.client.post(
                 f"{self.base_url}/{method}",
-                data=_build_fields(True),
+                data=_build_fields(True, True),
                 files={file_field: (filename, file_bytes, mime_type)},
             )
             rdata = retry.json()

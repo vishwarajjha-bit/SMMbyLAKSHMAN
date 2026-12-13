@@ -213,6 +213,17 @@ test('buildPythonBotFiles generates 15-file enterprise bundle with Dynamic Coins
   assert.match(botPy, /bulk:confirm/);
   assert.match(botPy, /_dispatch_order_to_log_channel/);
   assert.doesNotMatch(botPy, /_alert_admins_new_order/);
+  assert.match(configPy, /"diamond":\s*\("5472164874886846699"/);
+  assert.match(configPy, /EMOJI_LOCATIONS/);
+  assert.match(uiTheme, /upgrade_inline_emojis/);
+  assert.match(uiTheme, /_infer_btn_icon/);
+  assert.match(dbPy, /_upgrade_legacy_emojis_if_needed/);
+  assert.match(dbPy, /def reset_emoji_slot/);
+  assert.match(dbPy, /def reset_all_emojis/);
+  assert.match(adminPy, /Edit All Bot Emojis/);
+  assert.match(adminPy, /adm:emoji_reset_one:/);
+  assert.match(adminPy, /def _parse_emoji_input/);
+  assert.match(adminPy, /EMOJI_LOCATIONS\.get/);
 
   // Reflects dynamic config values
   assert.match(configPy, /DEFAULT_MARGIN_PERCENT.*45/);

@@ -8,18 +8,18 @@ from typing import Any
 # Ordered Social Apps with display label, emoji key, and strict word-boundary regexes
 # Note: Never match substring "insta" inside "instant", and never let "reel" steal Facebook/TikTok services!
 APP_CATALOG: list[tuple[str, str, str, str]] = [
-    ("telegram",  "Telegram",   "bolt",    r"\btelegram\b|\btg\b"),
+    ("telegram",  "Telegram",   "rocket",  r"\btelegram\b|\btg\b"),
     ("instagram", "Instagram",  "fire",    r"\binstagram\b|\binsta\b|\big\b|\bigtv\b"),
     ("youtube",   "YouTube",    "star",    r"\byoutube\b|\byt\b|\byou\s*tube\b"),
     ("facebook",  "Facebook",   "cart",    r"\bfacebook\b|\bfb\b"),
-    ("tiktok",    "TikTok",     "fire",    r"\btiktok\b|\btik\s*tok\b"),
+    ("tiktok",    "TikTok",     "diamond", r"\btiktok\b|\btik\s*tok\b"),
     ("whatsapp",  "WhatsApp",   "support", r"\bwhatsapp\b|\bwhats\s*app\b|\bwa\b"),
     ("twitter",   "Twitter / X","bolt",    r"\btwitter\b|\btweet\b|\bx\.com\b|\(x\)|\[x\]|\bx\s+(?:followers|likes|views|retweets|comments|reposts)\b"),
-    ("snapchat",  "Snapchat",   "star",    r"\bsnapchat\b|\bsnap\b"),
-    ("threads",   "Threads",    "bolt",    r"\bthreads\b"),
-    ("spotify",   "Spotify",    "star",    r"\bspotify\b"),
-    ("discord",   "Discord",    "support", r"\bdiscord\b"),
-    ("linkedin",  "LinkedIn",   "cart",    r"\blinkedin\b"),
+    ("snapchat",  "Snapchat",   "welcome", r"\bsnapchat\b|\bsnap\b"),
+    ("threads",   "Threads",    "link",    r"\bthreads\b"),
+    ("spotify",   "Spotify",    "trophy",  r"\bspotify\b"),
+    ("discord",   "Discord",    "shield",  r"\bdiscord\b"),
+    ("linkedin",  "LinkedIn",   "chart",   r"\blinkedin\b"),
     ("other",     "More Apps",  "crown",   r""),
 ]
 

@@ -23,6 +23,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from typing import Any
 
 import config
@@ -32,6 +33,51 @@ from smm_sync import fetch_smmvault_services
 from ui_theme import btn, build_numpad, esc_html, make_progress_bar, markup, premium_card, quote, tg_emoji
 
 logger = logging.getLogger("smmvault_bot")
+
+_TG_EMOJI_TAG_RE = re.compile(r'<tg-emoji\s+emoji-id=["\']?(\d+)["\']?\s*>(.*?)</tg-emoji>', re.IGNORECASE | re.DOTALL)
+
+
+def _extract_utf16_slice(text: str, offset: int, length: int) -> str:
+    try:
+        raw16 = text.encode("utf-16-le")
+        return raw16[offset * 2 : (offset + length) * 2].decode("utf-16-le", errors="ignore").strip()
+    except Exception:
+        return ""
+
+
+def _parse_emoji_input(message: dict[str, Any], cur_fallback: str = "✨") -> tuple[str, str] | None:
+    """Parse Telegram Premium Custom Emoji, Custom Emoji Sticker, <tg-emoji> HTML, numeric ID, or Normal Unicode Emoji."""
+    sticker = message.get("sticker") or {}
+    if isinstance(sticker, dict) and sticker.get("custom_emoji_id"):
+        cid = str(sticker["custom_emoji_id"]).strip()
+        fb = str(sticker.get("emoji") or cur_fallback or "✨").strip() or "✨"
+        return (cid, fb)
+
+    raw_text = (message.get("text") or message.get("caption") or "").strip()
+    entities = message.get("entities") or message.get("caption_entities") or []
+    for ent in entities:
+        if ent.get("type") == "custom_emoji" and ent.get("custom_emoji_id"):
+            cid = str(ent["custom_emoji_id"]).strip()
+            fb = _extract_utf16_slice(raw_text, int(ent.get("offset", 0)), int(ent.get("length", 0))) or cur_fallback or "✨"
+            return (cid, fb)
+
+    if not raw_text or raw_text.startswith("/"):
+        return None
+
+    m = _TG_EMOJI_TAG_RE.search(raw_text)
+    if m:
+        cid = m.group(1).strip()
+        fb = (m.group(2) or cur_fallback or "✨").strip() or "✨"
+        return (cid, fb)
+
+    if raw_text.isdigit() and len(raw_text) >= 10:
+        return (raw_text, cur_fallback or "✨")
+
+    # Plain Unicode emoji (e.g., 🔥, 👑, 💎, ❤️)
+    if len(raw_text) <= 8:
+        return ("", raw_text)
+
+    return None
 
 
 class AdminHandlersMixin:
@@ -114,6 +160,9 @@ class AdminHandlersMixin:
             row3.append(btn("Owner & Admins", callback_data="adm:cat:owner", style="danger", emojis=emojis, icon_key="crown"))
         if row3:
             rows.append(row3)
+
+        if self._can(user_id, "emojis"):
+            rows.append([btn(f"Edit All Bot Emojis ({len(emojis)})", callback_data="adm:emojis:0", style="primary", emojis=emojis, icon_key="star")])
 
         rows.append([btn("Back to User Menu", callback_data="menu:home", style="danger", emojis=emojis, icon_key="bolt")])
         await self._send_or_edit(chat_id, message_id, text, markup(rows))
@@ -248,7 +297,7 @@ class AdminHandlersMixin:
             if self._can(user_id, "broadcast"):
                 rows.append([btn("Targeted Broadcast", callback_data="adm:broadcast_menu", style="success", emojis=emojis, icon_key="fire")])
             if self._can(user_id, "emojis"):
-                rows.append([btn("Edit 3D Custom Emojis", callback_data="adm:emojis:0", style="primary", emojis=emojis, icon_key="star")])
+                rows.append([btn(f"Edit All Bot Emojis ({len(emojis)})", callback_data="adm:emojis:0", style="primary", emojis=emojis, icon_key="star")])
                 rows.append([btn("First-Time /start Intro Settings", callback_data="adm:intro_menu", style="primary", emojis=emojis, icon_key="crown")])
 
         elif cat == "logs":
@@ -1209,33 +1258,58 @@ class AdminHandlersMixin:
             return True
 
         if action == "emojis" and len(parts) >= 3 and self._can(user_id, "emojis"):
+            self.states.pop(user_id, None)
             await self.api.answer_callback(cb_id)
-            await self._show_emoji_editor(chat_id, msg_id, int(parts[2]))
+            page_n = int(parts[2]) if parts[2].isdigit() else 0
+            await self._show_emoji_editor(chat_id, msg_id, page_n)
             return True
 
         if action == "emoji_set" and len(parts) >= 3 and self._can(user_id, "emojis"):
             slot = parts[2]
+            page_n = int(parts[3]) if len(parts) >= 4 and parts[3].isdigit() else 0
+            loc = config.EMOJI_LOCATIONS.get(slot, slot.replace("_", " ").title())
+            cur_id, cur_fb = emojis.get(slot, config.DEFAULT_EMOJIS.get(slot, ("", "✨")))
+            mode_lbl = f"3D ID: <code>{cur_id}</code>" if (cur_id and cur_id.isdigit()) else f"Normal Emoji: <b>{esc_html(cur_fb)}</b>"
             await self.api.answer_callback(cb_id)
-            self.states[user_id] = {"step": "adm_emoji_set", "slot": slot}
+            self.states[user_id] = {"step": "adm_emoji_set", "slot": slot, "page": page_n}
             await self._send_or_edit(
                 chat_id,
                 msg_id,
                 premium_card(
                     emojis,
-                    "star",
-                    f"Set 3D Emoji: {slot}",
+                    slot if slot in emojis else "star",
+                    f"Edit Emoji: {slot.upper()}",
                     [
-                        "Send a <b>Telegram Premium Custom Emoji</b> directly in chat, OR paste its numeric <code>custom_emoji_id</code>.",
-                        "Send <code>clear</code> to reset this slot to standard emoji.",
+                        f"Location: <b>{esc_html(loc)}</b>",
+                        f"Current Emoji: {tg_emoji(emojis, slot)} ({mode_lbl})",
+                        "Send your new emoji in chat right now:",
+                        "• A <b>Telegram Premium 3D Custom Emoji</b>",
+                        "• A <b>Custom Emoji Sticker</b>",
+                        "• Any <b>Normal Emoji</b> (e.g. 🔥 💎 👑)",
+                        "• A numeric <b>Custom Emoji ID</b> or <code>&lt;tg-emoji&gt;</code> tag",
                     ],
+                    footer="Or tap Reset This Emoji below to restore the default 3D icon.",
                 ),
-                markup([[btn("Cancel", callback_data="adm:emojis:0", style="danger")]]),
+                markup([
+                    [btn("Reset This Emoji to Default", callback_data=f"adm:emoji_reset_one:{slot}:{page_n}", style="danger", emojis=emojis, icon_key="cross")],
+                    [btn(f"Back to Emoji List (Page {page_n + 1})", callback_data=f"adm:emojis:{page_n}", style="primary", emojis=emojis, icon_key="arrow")],
+                ]),
             )
             return True
 
+        if action == "emoji_reset_one" and len(parts) >= 3 and self._can(user_id, "emojis"):
+            slot = parts[2]
+            page_n = int(parts[3]) if len(parts) >= 4 and parts[3].isdigit() else 0
+            self.states.pop(user_id, None)
+            self.db.reset_emoji_slot(slot)
+            await self.api.answer_callback(cb_id, f"Reset {slot.upper()} to default 3D emoji!")
+            await self._show_emoji_editor(chat_id, msg_id, page_n)
+            return True
+
         if action == "emoji_reset_all" and self._can(user_id, "emojis"):
-            self.db.set_setting("emojis_json", json.dumps({k: list(v) for k, v in config.DEFAULT_EMOJIS.items()}))
-            await self.api.answer_callback(cb_id, "Reset all emoji slots to default.")
+            self.states.pop(user_id, None)
+            self.db.reset_all_emojis()
+            await self.api.answer_callback(cb_id, f"All {len(config.DEFAULT_EMOJIS)} emojis reset to default 3D set!")
             await self._show_emoji_editor(chat_id, msg_id, 0)
             return True
 
@@ -2013,22 +2087,79 @@ class AdminHandlersMixin:
 
         if step == "adm_emoji_set":
             slot = st["slot"]
+            page_n = int(st.get("page", 0))
+            loc = config.EMOJI_LOCATIONS.get(slot, slot.replace("_", " ").title())
+            _, cur_fb = emojis.get(slot, config.DEFAULT_EMOJIS.get(slot, ("", "✨")))
+
+            if text.lower() in ("reset", "default", "clear"):
+                self.states.pop(user_id, None)
+                self.db.reset_emoji_slot(slot)
+                updated_emojis = self.db.get_emojis()
+                await self.api.send_message(
+                    chat_id,
+                    premium_card(
+                        updated_emojis,
+                        slot if slot in updated_emojis else "check",
+                        f"Emoji Reset: {slot.upper()}",
+                        [
+                            f"Location: <b>{esc_html(loc)}</b>",
+                            f"Restored Default: {tg_emoji(updated_emojis, slot)}",
+                        ],
+                    ),
+                    reply_markup=markup([
+                        [btn(f"Back to Emoji List (Page {page_n + 1})", callback_data=f"adm:emojis:{page_n}", style="primary", emojis=updated_emojis, icon_key="arrow")],
+                    ]),
+                )
+                return True
+
+            parsed = _parse_emoji_input(message, cur_fallback=cur_fb)
+            if not parsed:
+                await self.api.send_message(
+                    chat_id,
+                    premium_card(
+                        emojis,
+                        "alert",
+                        "Invalid Emoji Input",
+                        [
+                            "Could not detect a valid emoji.",
+                            "Send a <b>Premium 3D Custom Emoji</b>, <b>Custom Emoji Sticker</b>, <b>Normal Emoji</b> (e.g. 🔥), or <b>numeric Custom Emoji ID</b>.",
+                        ],
+                    ),
+                    reply_markup=markup([
+                        [btn("Cancel & Go Back", callback_data=f"adm:emojis:{page_n}", style="danger", emojis=emojis, icon_key="arrow")],
+                    ]),
+                )
+                return True
+
             self.states.pop(user_id, None)
-            if text.lower() == "clear":
-                self.db.set_emoji_id(slot, "")
-            else:
-                custom_id = ""
-                for ent in message.get("entities", []):
-                    if ent.get("type") == "custom_emoji" and ent.get("custom_emoji_id"):
-                        custom_id = str(ent["custom_emoji_id"])
-                        break
-                if not custom_id and text.isdigit():
-                    custom_id = text
-                if not custom_id:
-                    await self.api.send_message(chat_id, quote("No custom emoji ID detected. Send a Premium Emoji or numeric ID."))
-                    return True
-                self.db.set_emoji_id(slot, custom_id)
-            await self._show_emoji_editor(chat_id, None, 0)
+            new_id, new_fb = parsed
+            self.db.set_emoji_id(slot, new_id, new_fb)
+            updated_emojis = self.db.get_emojis()
+            kind_lbl = f"3D Custom ID <code>{new_id}</code>" if new_id else f"Normal Emoji (<b>{esc_html(new_fb)}</b>)"
+            await self.send_log(
+                "#EMOJI_UPDATED",
+                slot if slot in updated_emojis else "star",
+                self.db.get_user(user_id),
+                [("Slot", slot.upper()), ("Location", loc), ("New Value", new_id or new_fb)],
+            )
+            await self.api.send_message(
+                chat_id,
+                premium_card(
+                    updated_emojis,
+                    slot if slot in updated_emojis else "check",
+                    f"Emoji Updated: {slot.upper()}",
+                    [
+                        f"Location: <b>{esc_html(loc)}</b>",
+                        f"New Live Emoji: {tg_emoji(updated_emojis, slot)}",
+                        f"Type: {kind_lbl}",
+                        "Applied immediately across all screens & buttons!",
+                    ],
+                ),
+                reply_markup=markup([
+                    [btn("Edit This Slot Again", callback_data=f"adm:emoji_set:{slot}:{page_n}", style="success", emojis=updated_emojis, icon_key=slot)],
+                    [btn(f"Back to Emoji List (Page {page_n + 1})", callback_data=f"adm:emojis:{page_n}", style="primary", emojis=updated_emojis, icon_key="arrow")],
+                ]),
+            )
             return True
 
         if step == "adm_intro_set":
@@ -2685,10 +2816,10 @@ class AdminHandlersMixin:
             footer="Referral Diamonds can ONLY be spent inside your curated Diamond Store!",
         )
         kb = markup([
-            [btn(f"Manage Diamond Store Services ({d_count}) 💎", callback_data="adm:dstore_list", style="success", emojis=emojis, icon_key="star")],
+            [btn(f"Manage Diamond Store Services ({d_count})", callback_data="adm:dstore_list", style="success", emojis=emojis, icon_key="diamond")],
             [
-                btn(f"Set 💎 Per Ref ({config.fmt_num(ref_d)})", callback_data="adm:ref_diamonds", style="success", emojis=emojis, icon_key="crown"),
-                btn("Add / Cut User 💎", callback_data="adm:diamond_credit", style="primary", emojis=emojis, icon_key="wallet"),
+                btn(f"Set 💎 Per Ref ({config.fmt_num(ref_d)})", callback_data="adm:ref_diamonds", style="success", emojis=emojis, icon_key="diamond"),
+                btn("Add / Cut User 💎", callback_data="adm:diamond_credit", style="primary", emojis=emojis, icon_key="coin"),
             ],
             [
                 btn("Set VIP Ref Limit", callback_data="adm:ref_vip", style="primary", emojis=emojis, icon_key="crown"),
@@ -2764,30 +2895,58 @@ class AdminHandlersMixin:
 
     async def _show_emoji_editor(self, chat_id: int, msg_id: int | None, page: int) -> None:
         emojis = self.db.get_emojis()
-        keys = list(emojis.keys())
+        keys = list(config.DEFAULT_EMOJIS.keys())
+        for k in emojis:
+            if k not in keys:
+                keys.append(k)
         per_page = 8
         total_pages = max(1, (len(keys) + per_page - 1) // per_page)
         page = max(0, min(page, total_pages - 1))
         chunk = keys[page * per_page : (page + 1) * per_page]
-        lines = [f"• <b>{k}</b>: {tg_emoji(emojis, k)} <code>{emojis[k][0] or 'fallback'}</code>" for k in chunk]
+
+        lines = [
+            f"Total Editable Locations: <b>{len(keys)}</b> (Page <b>{page + 1}/{total_pages}</b>)",
+            "Tap any location below to change its emoji:",
+        ]
         rows: list[list[dict[str, Any]]] = []
-        for i in range(0, len(chunk), 2):
-            row = [btn(f"Edit {chunk[i]}", callback_data=f"adm:emoji_set:{chunk[i]}", style="primary", emojis=emojis, icon_key=chunk[i])]
-            if i + 1 < len(chunk):
-                row.append(btn(f"Edit {chunk[i+1]}", callback_data=f"adm:emoji_set:{chunk[i+1]}", style="primary", emojis=emojis, icon_key=chunk[i+1]))
-            rows.append(row)
+        for k in chunk:
+            loc = config.EMOJI_LOCATIONS.get(k, k.replace("_", " ").title())
+            lines.append(f"{tg_emoji(emojis, k)} <b>{k.upper()}</b> — {esc_html(loc)}")
+            short_loc = loc if len(loc) <= 32 else (loc[:29] + "...")
+            rows.append([
+                btn(
+                    f"{k.upper()} — {short_loc}",
+                    callback_data=f"adm:emoji_set:{k}:{page}",
+                    style="primary",
+                    emojis=emojis,
+                    icon_key=k,
+                )
+            ])
+
         nav = []
         if page > 0:
-            nav.append(btn("Prev", callback_data=f"adm:emojis:{page - 1}", style="primary"))
+            nav.append(btn("Prev", callback_data=f"adm:emojis:{page - 1}", style="primary", emojis=emojis, icon_key="arrow"))
         if page + 1 < total_pages:
-            nav.append(btn("Next", callback_data=f"adm:emojis:{page + 1}", style="primary"))
+            nav.append(btn("Next", callback_data=f"adm:emojis:{page + 1}", style="primary", emojis=emojis, icon_key="arrow"))
         if nav:
             rows.append(nav)
+
         rows.append([
-            btn("Reset All Defaults", callback_data="adm:emoji_reset_all", style="danger"),
-            btn("Back", callback_data="adm:cat:ui", style="danger"),
+            btn("Reset All Emojis", callback_data="adm:emoji_reset_all", style="danger", emojis=emojis, icon_key="cross"),
+            btn("Admin Panel", callback_data="adm:home", style="danger", emojis=emojis, icon_key="arrow"),
         ])
-        await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "star", f"3D Custom Emoji Editor ({page + 1}/{total_pages})", lines), markup(rows))
+        await self._send_or_edit(
+            chat_id,
+            msg_id,
+            premium_card(
+                emojis,
+                "star",
+                f"Edit All Bot Emojis ({page + 1}/{total_pages})",
+                lines,
+                footer="Supports Premium 3D Emojis, Custom Stickers, Normal Emojis & Emoji IDs.",
+            ),
+            markup(rows),
+        )
 
     async def _show_intro_menu(self, chat_id: int, msg_id: int | None) -> None:
         emojis = self.db.get_emojis()

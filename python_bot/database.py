@@ -11,6 +11,7 @@ from typing import Any
 
 import config
 from catalog_tree import classify_service
+from ui_theme import set_active_emojis
 
 
 def generate_random_gift_code(prefix: str = "GIFT", length: int = 8) -> str:
@@ -246,7 +247,9 @@ class Database:
         )
         self.conn.commit()
         self._migrate_inr_to_coins_if_needed()
+        self._upgrade_legacy_emojis_if_needed()
         self.reclassify_cached_services()
+        self.get_emojis()
 
     def _migrate_inr_to_coins_if_needed(self) -> None:
         """One-time safe upgrade: convert legacy INR balances/orders/deposits to Coins without losing value."""
@@ -772,6 +775,32 @@ class Database:
     def get_waiting_period(self) -> str:
         return self.get_setting("waiting_period", config.DEFAULT_WAITING_PERIOD)
 
+    def _upgrade_legacy_emojis_if_needed(self) -> None:
+        """Replace old unverified placeholder emoji IDs while keeping custom admin edits (including plain Unicode)."""
+        raw = self.get_setting("emojis_json", "{}")
+        migrated = self.get_setting("emojis_v2_migrated", "0") == "1"
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            parsed = {}
+        if not isinstance(parsed, dict):
+            parsed = {}
+        changed = False
+        for key, (def_id, def_fb) in config.DEFAULT_EMOJIS.items():
+            cur = parsed.get(key)
+            if not (isinstance(cur, list) and len(cur) == 2):
+                parsed[key] = [def_id, def_fb]
+                changed = True
+            else:
+                cur_id = str(cur[0] or "")
+                if cur_id in config.LEGACY_UNVERIFIED_EMOJI_IDS or (not migrated and not cur_id):
+                    parsed[key] = [def_id, str(cur[1] or def_fb)]
+                    changed = True
+        if changed:
+            self.set_setting("emojis_json", json.dumps(parsed))
+        if not migrated:
+            self.set_setting("emojis_v2_migrated", "1")
+
     def get_emojis(self) -> dict[str, tuple[str, str]]:
         raw = self.get_setting("emojis_json", "{}")
         result = dict(config.DEFAULT_EMOJIS)
@@ -782,13 +811,29 @@ class Database:
                     result[key] = (str(val[0]), str(val[1]))
         except Exception:
             pass
+        set_active_emojis(result)
         return result
 
     def set_emoji_id(self, slot: str, emoji_id: str, fallback: str | None = None) -> None:
         emojis = self.get_emojis()
-        _, cur_fb = emojis.get(slot, ("", "✨"))
-        emojis[slot] = (emoji_id, fallback or cur_fb)
+        _, cur_fb = emojis.get(slot, config.DEFAULT_EMOJIS.get(slot, ("", "✨")))
+        emojis[slot] = (emoji_id, fallback if fallback is not None else cur_fb)
         self.set_setting("emojis_json", json.dumps({k: list(v) for k, v in emojis.items()}))
+        set_active_emojis(emojis)
+
+    def reset_emoji_slot(self, slot: str) -> tuple[str, str]:
+        emojis = self.get_emojis()
+        default_pair = config.DEFAULT_EMOJIS.get(slot, ("", "✨"))
+        emojis[slot] = default_pair
+        self.set_setting("emojis_json", json.dumps({k: list(v) for k, v in emojis.items()}))
+        set_active_emojis(emojis)
+        return default_pair
+
+    def reset_all_emojis(self) -> dict[str, tuple[str, str]]:
+        defaults = dict(config.DEFAULT_EMOJIS)
+        self.set_setting("emojis_json", json.dumps({k: list(v) for k, v in defaults.items()}))
+        set_active_emojis(defaults)
+        return defaults
 
     # ---------- Admins & Split Powers ----------
     def is_super_owner(self, user_id: int) -> bool:

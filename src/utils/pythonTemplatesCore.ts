@@ -136,49 +136,264 @@ ALL_ADMIN_POWERS: list[tuple[str, str]] = [
     ("backup_channel",  "Backup Channel, Auto-Backup & Revive"),
 ]
 
-# Default 3D Animated Telegram Premium Custom Emoji IDs (live-editable in Admin Panel or /getemoji)
+# Default 3D Animated Telegram Premium Custom Emoji IDs (32 verified slots, live-editable in /admin or /getemoji)
 DEFAULT_EMOJIS: dict[str, tuple[str, str]] = {
     "crown":   (${pyStr(config.emojis.crown)}, "👑"),
-    "bolt":    (${pyStr(config.emojis.bolt)}, "⚡"),
+    "welcome": ("5357315181649076022", "✨"),
+    "star":    (${pyStr(config.emojis.star)}, "⭐"),
+    "fire":    (${pyStr(config.emojis.fire)}, "🔥"),
+    "diamond": ("5472164874886846699", "💎"),
+    "coin":    ("5373141891321699086", "🪙"),
     "wallet":  (${pyStr(config.emojis.wallet)}, "💳"),
     "cart":    (${pyStr(config.emojis.cart)}, "🛍️"),
-    "clock":   (${pyStr(config.emojis.clock)}, "⏳"),
+    "bolt":    (${pyStr(config.emojis.bolt)}, "⚡"),
+    "rocket":  ("5445284980978621387", "🚀"),
     "check":   (${pyStr(config.emojis.check)}, "✅"),
     "cross":   (${pyStr(config.emojis.cross)}, "❌"),
-    "fire":    (${pyStr(config.emojis.fire)}, "🔥"),
-    "star":    (${pyStr(config.emojis.star)}, "⭐"),
+    "clock":   (${pyStr(config.emojis.clock)}, "⏳"),
+    "bell":    ("5458603043203327669", "🔔"),
+    "user":    ("5373012449597335010", "👤"),
     "admin":   (${pyStr(config.emojis.admin)}, "🛡️"),
+    "shield":  ("5370724846936267183", "🛡️"),
     "chart":   (${pyStr(config.emojis.chart)}, "📊"),
     "support": (${pyStr(config.emojis.support)}, "💬"),
-    "gift":    (${pyStr(config.emojis.star)}, "🎁"),
-    "backup":  (${pyStr(config.emojis.wallet)}, "💾"),
-    "alert":   (${pyStr(config.emojis.cross)}, "⚠️"),
-    "user":    (${pyStr(config.emojis.crown)}, "👤"),
+    "gift":    ("5359785904535774578", "🎁"),
+    "promo":   ("5359785904535774578", "🎟️"),
+    "trophy":  ("5357315181649076022", "🏆"),
+    "history": ("5368324170671202286", "📜"),
+    "guide":   ("5431449001532594346", "📘"),
+    "link":    ("5416117059207572332", "🔗"),
+    "arrow":   ("5416117059207572332", "↪️"),
+    "plus":    ("5397782960512444700", "➕"),
+    "minus":   ("5397916757333648639", "➖"),
+    "alert":   ("5447644880824181073", "⚠️"),
+    "backup":  ("5472164874886846699", "💾"),
+    "qr":      ("5472164874886846699", "📲"),
+    "ban":     ("5447644880824181073", "🚫"),
+}
+
+# Human-readable UI location for every single emoji slot (shown in Admin -> Edit All Bot Emojis)
+EMOJI_LOCATIONS: dict[str, str] = {
+    "crown":   "Home Header, Main Menu & Super Owner",
+    "welcome": "Card Title Sparkle & Welcome Accents",
+    "star":    "Favorites, VIP & Featured Ratings",
+    "fire":    "Flash Sales, Best Sellers & Hot Offers",
+    "diamond": "Referral Diamonds & Diamond Store",
+    "coin":    "Wallet Coins, Rates & Credit Transfers",
+    "wallet":  "Deposit UPI, Payments & Balance Cards",
+    "cart":    "Order Services, Catalog & Packages",
+    "bolt":    "Settings, F-Sub & Quick Controls",
+    "rocket":  "Bulk Orders, Auto-Sync & Bot Update",
+    "check":   "Completed, Verified & Confirm Buttons",
+    "cross":   "Cancel, Delete, Refund & Error Alerts",
+    "clock":   "Pending Orders, Waiting & Processing",
+    "bell":    "Notifications, Alerts & Reminders",
+    "user":    "Profile, Members & Referral Invites",
+    "admin":   "Admin Control Room & Staff Panel",
+    "shield":  "Security, Anti-Spam & Protection",
+    "chart":   "Margins, Profit Reports & Stats",
+    "support": "Support Tickets & Live Admin Reply",
+    "gift":    "Daily Check-In, Bonuses & Gift Shop",
+    "promo":   "Promo Codes, Vouchers & Redeem",
+    "trophy":  "Leaderboard, VIP Tiers & Ranks",
+    "history": "Order History & Transaction Logs",
+    "guide":   "Card Footers, Help & How-To Tips",
+    "link":    "Target URLs & Referral Share Links",
+    "arrow":   "Back, Prev/Next & Card Line Pointers",
+    "plus":    "Add Funds, Create & Enable Actions",
+    "minus":   "Deduct Coins, Remove & Disable Actions",
+    "alert":   "Warnings, Maintenance & Important Info",
+    "backup":  "Memory Backup, Export & Revive DB",
+    "qr":      "UPI QR Code & Payment Scan Cards",
+    "ban":     "Banned Users & Access Restrictions",
+}
+
+# Previous unverified placeholder IDs that auto-upgrade to verified 3D emoji IDs on startup
+LEGACY_UNVERIFIED_EMOJI_IDS: set[str] = {
+    "5456140674028019486",
+    "5372981976804366741",
+    "5382194935057372936",
+    "5210952531676504517",
+    "5438496463044752972",
+    "5341715473882955310",
+    "5231200819986047254",
+    "5373098009640836781",
 }
 `;
 
-  const uiThemePy = `"""Premium Quoted HTML cards, progress bars, numpads & Telegram Bot API 9.4 Colored Buttons with 3D Custom Emojis."""
+  const uiThemePy = `"""Premium Quoted HTML cards, progress bars, numpads & Telegram Bot API 9.4 Colored Buttons with 3D Custom Emojis everywhere."""
 
 from __future__ import annotations
 
 from html import escape
+import re
 from typing import Any
+
+import config
+
+_ACTIVE_EMOJIS: dict[str, tuple[str, str]] = dict(config.DEFAULT_EMOJIS)
+
+_INLINE_EMOJI_MAP: dict[str, str] = {
+    "💎": "diamond",
+    "⭐": "star",
+    "★": "star",
+    "🔥": "fire",
+    "🎁": "gift",
+    "🎉": "welcome",
+    "✨": "welcome",
+    "💰": "coin",
+    "🪙": "coin",
+    "✅": "check",
+    "❌": "cross",
+    "⚡": "rocket",
+    "🚀": "rocket",
+    "👑": "crown",
+    "🏆": "trophy",
+    "🛡": "shield",
+    "⏳": "clock",
+    "⚙": "bolt",
+    "⚠": "alert",
+    "🔔": "bell",
+    "🔗": "link",
+    "📊": "chart",
+    "💳": "wallet",
+    "👤": "user",
+    "💬": "support",
+    "📘": "guide",
+    "💾": "backup",
+    "📲": "qr",
+    "🚫": "ban",
+}
+
+_INLINE_TOKEN_RE = re.compile(
+    r'(<tg-emoji[^>]*>.*?</tg-emoji>|<code>.*?</code>|<[^>]+>)|([💎⭐★🔥🎁🎉✨💰🪙✅❌⚡🚀👑🏆🛡⏳⚙⚠🔔🔗📊💳👤💬📘💾📲🚫\\ufe0f]+)',
+    re.DOTALL,
+)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_LEAD_BTN_EMOJI_RE = re.compile(r"^(?:[⭐★💎🔥✅❌⬜⚙⏳🎁⚡👑🛡💰🪙🚀📊💳👤💬📘💾📲🚫🔔🔗✨🏆➕➖\\ufe0f]+\\s*)+")
+
+
+def set_active_emojis(emojis: dict[str, tuple[str, str]]) -> None:
+    global _ACTIVE_EMOJIS
+    if emojis:
+        _ACTIVE_EMOJIS = dict(emojis)
+
+
+def get_active_emojis() -> dict[str, tuple[str, str]]:
+    return _ACTIVE_EMOJIS
 
 
 def esc_html(text: Any) -> str:
     return escape("" if text is None else str(text))
 
 
-def tg_emoji(emojis: dict[str, tuple[str, str]], key: str) -> str:
-    emoji_id, fallback = emojis.get(key, ("", "✨"))
+def tg_emoji(emojis: dict[str, tuple[str, str]] | None, key: str) -> str:
+    src = emojis or _ACTIVE_EMOJIS
+    emoji_id, fallback = src.get(key, src.get("welcome", ("", "✨")))
     if emoji_id and emoji_id.isdigit():
         return f'<tg-emoji emoji-id="{emoji_id}">{fallback}</tg-emoji>'
     return fallback
 
 
-def quote(body: str, expandable: bool = False) -> str:
+def upgrade_inline_emojis(emojis: dict[str, tuple[str, str]] | None, html_text: str) -> str:
+    """Safely upgrade flat Unicode emojis inside HTML text into 3D <tg-emoji> tags without touching tags or <code>."""
+    if not html_text:
+        return html_text
+    src = emojis or _ACTIVE_EMOJIS
+
+    def _sub(match: re.Match[str]) -> str:
+        if match.group(1) is not None:
+            return match.group(1)
+        token = match.group(2) or ""
+        out: list[str] = []
+        for ch in token:
+            if ch == "\\ufe0f":
+                continue
+            slot = _INLINE_EMOJI_MAP.get(ch)
+            if slot:
+                out.append(tg_emoji(src, slot))
+            else:
+                out.append(ch)
+        return "".join(out)
+
+    return _INLINE_TOKEN_RE.sub(_sub, html_text)
+
+
+def _infer_line_icon(line: str) -> str:
+    plain = _HTML_TAG_RE.sub("", line).strip().lower()
+    if not plain:
+        return "arrow"
+    if any(k in plain for k in ("diamond", "💎")):
+        return "diamond"
+    if any(k in plain for k in ("wallet", "balance", "coin", "credit", "paid", "payable", "deposit", "amount", "inr", "₹", "deducted", "transfer", "fee", "rate", "cost", "profit", "revenue")):
+        return "coin"
+    if any(k in plain for k in ("flash", "sale", "offer", "hot", "discount", "off", "best", "event", "mega")):
+        return "fire"
+    if any(k in plain for k in ("gift", "promo", "bonus", "reward", "welcome", "check-in", "streak", "free")):
+        return "gift"
+    if any(k in plain for k in ("vip", "tier", "rank", "leader", "top", "trophy", "crown")):
+        return "trophy"
+    if any(k in plain for k in ("order", "package", "service", "qty", "quantity", "bulk", "category", "catalog", "svc")):
+        return "cart"
+    if any(k in plain for k in ("link", "target", "url", "http", "invite", "share")):
+        return "link"
+    if any(k in plain for k in ("user", "name", "customer", "actor", "receiver", "sender", "from", "member", "account", "profile")):
+        return "user"
+    if any(k in plain for k in ("status", "active", "verified", "completed", "done", "enabled", "delivered", "success", "credited", "refill")):
+        return "check"
+    if any(k in plain for k in ("time", "wait", "window", "pending", "processing", "left", "date", "ist", "schedule", "expire")):
+        return "clock"
+    if any(k in plain for k in ("admin", "owner", "power", "security", "force", "fsub", "channel", "shield")):
+        return "shield"
+    if any(k in plain for k in ("backup", "memory", "json", "export", "revive", "restore")):
+        return "backup"
+    if any(k in plain for k in ("qr", "upi", "utr", "scan", "gpay", "phonepe", "invoice", "receipt", "pdf")):
+        return "qr"
+    if any(k in plain for k in ("error", "fail", "ban", "restrict", "danger", "wipe", "cancel", "refund", "disabled", "off", "insufficient", "short")):
+        return "alert"
+    if any(k in plain for k in ("support", "ticket", "desk", "reply", "contact")):
+        return "support"
+    if any(k in plain for k in ("stat", "report", "margin", "total", "count", "summary", "progress", "▰", "▱")):
+        return "chart"
+    if any(k in plain for k in ("guide", "step", "tip", "note", "help", "commit", "update", "repo")):
+        return "guide"
+    return "arrow"
+
+
+def _decorate_line(emojis: dict[str, tuple[str, str]], line: str) -> str:
+    stripped = line.strip()
+    if not stripped:
+        return ""
+    if stripped.startswith("<tg-emoji"):
+        return upgrade_inline_emojis(emojis, line)
+    if stripped.startswith("• "):
+        body = stripped[2:].lstrip()
+        body_clean = _LEAD_BTN_EMOJI_RE.sub("", body) if body and not body.startswith("<") else body
+        icon = _infer_line_icon(body)
+        return f"{tg_emoji(emojis, icon)} {upgrade_inline_emojis(emojis, body_clean or body)}"
+    if stripped.startswith("- "):
+        body = stripped[2:].lstrip()
+        icon = _infer_line_icon(body)
+        return f"{tg_emoji(emojis, icon)} {upgrade_inline_emojis(emojis, body)}"
+    upgraded = upgrade_inline_emojis(emojis, line)
+    if upgraded.lstrip().startswith("<tg-emoji"):
+        return upgraded
+    icon = _infer_line_icon(stripped)
+    return f"{tg_emoji(emojis, icon)} {upgraded}"
+
+
+def quote(
+    body: str,
+    expandable: bool = False,
+    emojis: dict[str, tuple[str, str]] | None = None,
+    icon_key: str | None = "bolt",
+) -> str:
+    src = emojis or _ACTIVE_EMOJIS
+    content = upgrade_inline_emojis(src, body)
+    if icon_key and not content.lstrip().startswith("<tg-emoji"):
+        content = f"{tg_emoji(src, icon_key)} {content}"
     tag = "<blockquote expandable>" if expandable else "<blockquote>"
-    return f"{tag}{body}</blockquote>"
+    return f"{tag}{content}</blockquote>"
 
 
 def make_progress_bar(current: int, total: int, length: int = 10) -> tuple[str, int]:
@@ -195,19 +410,75 @@ def make_progress_bar(current: int, total: int, length: int = 10) -> tuple[str, 
 
 
 def premium_card(
-    emojis: dict[str, tuple[str, str]],
+    emojis: dict[str, tuple[str, str]] | None,
     icon_key: str,
     title: str,
     lines: list[str],
     footer: str | None = None,
     expandable: bool = False,
 ) -> str:
-    header = f"{tg_emoji(emojis, icon_key)} <b>{esc_html(title)}</b>"
-    body = "\\n".join(lines)
-    quoted_body = quote(f"{header}\\n━━━━━━━━━━━━━━━━━━\\n{body}", expandable=expandable)
+    src = emojis or _ACTIVE_EMOJIS
+    clean_title = _LEAD_BTN_EMOJI_RE.sub("", title).strip() or title
+    header = f"{tg_emoji(src, icon_key)} <b>{upgrade_inline_emojis(src, esc_html(clean_title))}</b> {tg_emoji(src, 'welcome')}"
+    decorated_lines = [_decorate_line(src, ln) for ln in lines]
+    body = "\\n".join(decorated_lines)
+    quoted_body = f"{'<blockquote expandable>' if expandable else '<blockquote>'}{header}\\n━━━━━━━━━━━━━━━━━━\\n{body}</blockquote>"
     if footer:
-        return f"{quoted_body}\\n{quote(footer)}"
+        foot_body = upgrade_inline_emojis(src, footer)
+        if not foot_body.lstrip().startswith("<tg-emoji"):
+            foot_body = f"{tg_emoji(src, 'guide')} {foot_body}"
+        return f"{quoted_body}\\n<blockquote>{foot_body}</blockquote>"
     return quoted_body
+
+
+def _infer_btn_icon(text: str, callback_data: str | None, style: str | None) -> str:
+    t = (text or "").lower()
+    cb = (callback_data or "").lower()
+    if cb.startswith("adm:pow_tog:"):
+        return "check" if "✅" in text else ("plus" if "all" in cb else "minus")
+    if any(k in t for k in ("back", "prev", "next", "skip")):
+        return "arrow"
+    if any(k in t or k in cb for k in ("diamond", "dstore", "💎")):
+        return "diamond"
+    if any(k in t or k in cb for k in ("fav", "favorite", "⭐", "pin")):
+        return "star"
+    if any(k in t or k in cb for k in ("flash", "sale", "offer", "hot", "best", "bestseller", "re-order", "reorder", "broadcast", "promo_cast")):
+        return "fire"
+    if any(k in t or k in cb for k in ("gift", "promo", "redeem", "check-in", "checkin", "bonus", "welcome", "tier")):
+        return "gift"
+    if any(k in t or k in cb for k in ("upi", "deposit", "₹", "pay ", "coin", "credit", "wallet", "balance", "transfer", "add ")):
+        return "coin"
+    if any(k in t or k in cb for k in ("bulk", "sync", "refresh", "update", "git", "rocket", "refill", "boost")):
+        return "rocket"
+    if any(k in t or k in cb for k in ("order", "buy", "service", "package", "catalog", "apps", "cart")):
+        return "cart"
+    if any(k in t or k in cb for k in ("admin", "owner", "power", "shield", "fsub", "channel", "log")):
+        return "admin"
+    if any(k in t or k in cb for k in ("backup", "export", "revive", "memory", "json")):
+        return "backup"
+    if any(k in t or k in cb for k in ("support", "ticket", "reply", "contact")):
+        return "support"
+    if any(k in t or k in cb for k in ("help", "guide", "lookup", "search", "view", "edit")):
+        return "guide"
+    if any(k in t or k in cb for k in ("stat", "report", "margin", "chart", "profit", "rate")):
+        return "chart"
+    if any(k in t or k in cb for k in ("leader", "top", "vip", "main menu", "home", "crown")):
+        return "crown"
+    if any(k in t or k in cb for k in ("profile", "user", "ref", "invite", "friend")):
+        return "user"
+    if any(k in t or k in cb for k in ("pending", "process", "clock", "wait", "history")):
+        return "clock"
+    if any(k in t or k in cb for k in ("cancel", "delete", "del", "remove", "clear", "ban", "stop", "wipe", "off", "disable", "refund", "hide")):
+        return "cross"
+    if any(k in t or k in cb for k in ("confirm", "approve", "complete", "save", "enable", "verify", "done", "ok", "select all")):
+        return "check"
+    if any(k in t or k in cb for k in ("back", "prev", "next", "skip", "list", "menu")):
+        return "arrow"
+    if style == "success":
+        return "check"
+    if style == "danger":
+        return "cross"
+    return "star"
 
 
 def btn(
@@ -219,7 +490,23 @@ def btn(
     icon_key: str | None = None,
 ) -> dict[str, Any]:
     """Build Telegram Bot API 9.4 InlineKeyboardButton with colored style & 3D icon_custom_emoji_id."""
-    payload: dict[str, Any] = {"text": text}
+    src = emojis or _ACTIVE_EMOJIS
+    is_digit = text.strip().isdigit()
+    eff_key = icon_key
+    if not eff_key and not is_digit and src:
+        eff_key = _infer_btn_icon(text, callback_data, style)
+
+    clean_text = text
+    emoji_id = ""
+    fallback = ""
+    if src and eff_key and eff_key in src:
+        emoji_id, fallback = src[eff_key]
+        if emoji_id and emoji_id.isdigit():
+            stripped = _LEAD_BTN_EMOJI_RE.sub("", text).strip()
+            if stripped:
+                clean_text = stripped
+
+    payload: dict[str, Any] = {"text": clean_text}
     if callback_data is not None:
         payload["callback_data"] = callback_data
     elif url is not None:
@@ -228,12 +515,11 @@ def btn(
     if style in ("primary", "success", "danger"):
         payload["style"] = style
 
-    if emojis and icon_key and icon_key in emojis:
-        emoji_id, fallback = emojis[icon_key]
+    if src and eff_key and eff_key in src:
         if emoji_id and emoji_id.isdigit():
             payload["icon_custom_emoji_id"] = emoji_id
-        else:
-            payload["text"] = f"{fallback} {text}"
+        elif fallback and not clean_text.startswith(fallback):
+            payload["text"] = f"{fallback} {clean_text}"
 
     return payload
 
@@ -258,7 +544,7 @@ def build_numpad(
             btn("Submit", callback_data=f"{prefix}:submit", style="success", emojis=emojis, icon_key="check"),
         ],
         [
-            btn(back_label, callback_data=back_cb, style="primary", emojis=emojis, icon_key="bolt"),
+            btn(back_label, callback_data=back_cb, style="primary", emojis=emojis, icon_key="arrow"),
             btn("Home", callback_data="menu:home", style="danger", emojis=emojis, icon_key="crown"),
         ],
     ]
@@ -321,6 +607,16 @@ class TelegramAPI:
 
         description = str(data.get("description", "Unknown Telegram API error"))
         if any(h in description.lower() for h in ("custom_emoji", "emoji", "document_invalid", "button_icon")):
+            # Stage 1: If reply_markup has button icons, strip button icons FIRST while preserving <tg-emoji> in text!
+            if "reply_markup" in clean_payload:
+                stage1 = dict(clean_payload)
+                stage1["reply_markup"] = _strip_custom_emojis_from_markup(stage1["reply_markup"])
+                r1 = await self.client.post(f"{self.base_url}/{method}", json=stage1)
+                d1 = r1.json()
+                if d1.get("ok"):
+                    return d1.get("result", {})
+                description = str(d1.get("description", description))
+            # Stage 2: Full strip fallback (strips both <tg-emoji> and button icons)
             fallback_payload = dict(clean_payload)
             if "text" in fallback_payload:
                 fallback_payload["text"] = _strip_tg_emoji_tags(fallback_payload["text"])
@@ -347,15 +643,15 @@ class TelegramAPI:
         file_bytes: bytes,
         mime_type: str,
     ) -> Any:
-        def _build_fields(strip_emojis: bool) -> dict[str, str]:
+        def _build_fields(strip_markup: bool, strip_text: bool) -> dict[str, str]:
             out: dict[str, str] = {}
             for k, v in form_data.items():
                 if v is None:
                     continue
                 if k == "reply_markup":
-                    rm = _strip_custom_emojis_from_markup(v) if strip_emojis else v
+                    rm = _strip_custom_emojis_from_markup(v) if strip_markup else v
                     out[k] = json.dumps(rm)
-                elif k == "caption" and strip_emojis:
+                elif k == "caption" and strip_text:
                     out[k] = _strip_tg_emoji_tags(str(v)) or ""
                 else:
                     out[k] = str(v)
@@ -363,7 +659,7 @@ class TelegramAPI:
 
         resp = await self.client.post(
             f"{self.base_url}/{method}",
-            data=_build_fields(False),
+            data=_build_fields(False, False),
             files={file_field: (filename, file_bytes, mime_type)},
         )
         data = resp.json()
@@ -372,9 +668,19 @@ class TelegramAPI:
 
         desc = str(data.get("description", "Multipart upload error"))
         if any(h in desc.lower() for h in ("custom_emoji", "emoji", "document_invalid", "button_icon")):
+            if form_data.get("reply_markup") is not None:
+                r1 = await self.client.post(
+                    f"{self.base_url}/{method}",
+                    data=_build_fields(True, False),
+                    files={file_field: (filename, file_bytes, mime_type)},
+                )
+                d1 = r1.json()
+                if d1.get("ok"):
+                    return d1.get("result", {})
+                desc = str(d1.get("description", desc))
             retry = await self.client.post(
                 f"{self.base_url}/{method}",
-                data=_build_fields(True),
+                data=_build_fields(True, True),
                 files={file_field: (filename, file_bytes, mime_type)},
             )
             rdata = retry.json()
@@ -563,18 +869,18 @@ from typing import Any
 # Ordered Social Apps with display label, emoji key, and strict word-boundary regexes
 # Note: Never match substring "insta" inside "instant", and never let "reel" steal Facebook/TikTok services!
 APP_CATALOG: list[tuple[str, str, str, str]] = [
-    ("telegram",  "Telegram",   "bolt",    r"\\btelegram\\b|\\btg\\b"),
+    ("telegram",  "Telegram",   "rocket",  r"\\btelegram\\b|\\btg\\b"),
     ("instagram", "Instagram",  "fire",    r"\\binstagram\\b|\\binsta\\b|\\big\\b|\\bigtv\\b"),
     ("youtube",   "YouTube",    "star",    r"\\byoutube\\b|\\byt\\b|\\byou\\s*tube\\b"),
     ("facebook",  "Facebook",   "cart",    r"\\bfacebook\\b|\\bfb\\b"),
-    ("tiktok",    "TikTok",     "fire",    r"\\btiktok\\b|\\btik\\s*tok\\b"),
+    ("tiktok",    "TikTok",     "diamond", r"\\btiktok\\b|\\btik\\s*tok\\b"),
     ("whatsapp",  "WhatsApp",   "support", r"\\bwhatsapp\\b|\\bwhats\\s*app\\b|\\bwa\\b"),
     ("twitter",   "Twitter / X","bolt",    r"\\btwitter\\b|\\btweet\\b|\\bx\\.com\\b|\\(x\\)|\\[x\\]|\\bx\\s+(?:followers|likes|views|retweets|comments|reposts)\\b"),
-    ("snapchat",  "Snapchat",   "star",    r"\\bsnapchat\\b|\\bsnap\\b"),
-    ("threads",   "Threads",    "bolt",    r"\\bthreads\\b"),
-    ("spotify",   "Spotify",    "star",    r"\\bspotify\\b"),
-    ("discord",   "Discord",    "support", r"\\bdiscord\\b"),
-    ("linkedin",  "LinkedIn",   "cart",    r"\\blinkedin\\b"),
+    ("snapchat",  "Snapchat",   "welcome", r"\\bsnapchat\\b|\\bsnap\\b"),
+    ("threads",   "Threads",    "link",    r"\\bthreads\\b"),
+    ("spotify",   "Spotify",    "trophy",  r"\\bspotify\\b"),
+    ("discord",   "Discord",    "shield",  r"\\bdiscord\\b"),
+    ("linkedin",  "LinkedIn",   "chart",   r"\\blinkedin\\b"),
     ("other",     "More Apps",  "crown",   r""),
 ]
 
@@ -737,6 +1043,7 @@ from typing import Any
 
 import config
 from catalog_tree import classify_service
+from ui_theme import set_active_emojis
 
 
 def generate_random_gift_code(prefix: str = "GIFT", length: int = 8) -> str:
@@ -972,7 +1279,9 @@ class Database:
         )
         self.conn.commit()
         self._migrate_inr_to_coins_if_needed()
+        self._upgrade_legacy_emojis_if_needed()
         self.reclassify_cached_services()
+        self.get_emojis()
 
     def _migrate_inr_to_coins_if_needed(self) -> None:
         """One-time safe upgrade: convert legacy INR balances/orders/deposits to Coins without losing value."""
@@ -1498,6 +1807,32 @@ class Database:
     def get_waiting_period(self) -> str:
         return self.get_setting("waiting_period", config.DEFAULT_WAITING_PERIOD)
 
+    def _upgrade_legacy_emojis_if_needed(self) -> None:
+        """Replace old unverified placeholder emoji IDs while keeping custom admin edits (including plain Unicode)."""
+        raw = self.get_setting("emojis_json", "{}")
+        migrated = self.get_setting("emojis_v2_migrated", "0") == "1"
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            parsed = {}
+        if not isinstance(parsed, dict):
+            parsed = {}
+        changed = False
+        for key, (def_id, def_fb) in config.DEFAULT_EMOJIS.items():
+            cur = parsed.get(key)
+            if not (isinstance(cur, list) and len(cur) == 2):
+                parsed[key] = [def_id, def_fb]
+                changed = True
+            else:
+                cur_id = str(cur[0] or "")
+                if cur_id in config.LEGACY_UNVERIFIED_EMOJI_IDS or (not migrated and not cur_id):
+                    parsed[key] = [def_id, str(cur[1] or def_fb)]
+                    changed = True
+        if changed:
+            self.set_setting("emojis_json", json.dumps(parsed))
+        if not migrated:
+            self.set_setting("emojis_v2_migrated", "1")
+
     def get_emojis(self) -> dict[str, tuple[str, str]]:
         raw = self.get_setting("emojis_json", "{}")
         result = dict(config.DEFAULT_EMOJIS)
@@ -1508,13 +1843,29 @@ class Database:
                     result[key] = (str(val[0]), str(val[1]))
         except Exception:
             pass
+        set_active_emojis(result)
         return result
 
     def set_emoji_id(self, slot: str, emoji_id: str, fallback: str | None = None) -> None:
         emojis = self.get_emojis()
-        _, cur_fb = emojis.get(slot, ("", "✨"))
-        emojis[slot] = (emoji_id, fallback or cur_fb)
+        _, cur_fb = emojis.get(slot, config.DEFAULT_EMOJIS.get(slot, ("", "✨")))
+        emojis[slot] = (emoji_id, fallback if fallback is not None else cur_fb)
         self.set_setting("emojis_json", json.dumps({k: list(v) for k, v in emojis.items()}))
+        set_active_emojis(emojis)
+
+    def reset_emoji_slot(self, slot: str) -> tuple[str, str]:
+        emojis = self.get_emojis()
+        default_pair = config.DEFAULT_EMOJIS.get(slot, ("", "✨"))
+        emojis[slot] = default_pair
+        self.set_setting("emojis_json", json.dumps({k: list(v) for k, v in emojis.items()}))
+        set_active_emojis(emojis)
+        return default_pair
+
+    def reset_all_emojis(self) -> dict[str, tuple[str, str]]:
+        defaults = dict(config.DEFAULT_EMOJIS)
+        self.set_setting("emojis_json", json.dumps({k: list(v) for k, v in defaults.items()}))
+        set_active_emojis(defaults)
+        return defaults
 
     # ---------- Admins & Split Powers ----------
     def is_super_owner(self, user_id: int) -> bool:
