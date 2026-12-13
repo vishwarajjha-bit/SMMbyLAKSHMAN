@@ -150,7 +150,11 @@ class TelegramAPI:
     async def get_updates(self, offset: int = 0, timeout: int = 25) -> list[dict[str, Any]]:
         result = await self.request(
             "getUpdates",
-            {"offset": offset, "timeout": timeout, "allowed_updates": ["message", "callback_query"]},
+            {
+                "offset": offset,
+                "timeout": timeout,
+                "allowed_updates": ["message", "callback_query", "chat_join_request", "chat_member"],
+            },
         )
         return result if isinstance(result, list) else []
 

@@ -1370,11 +1370,14 @@ class AdminHandlersMixin:
                 "bolt",
                 "Add Force-Subscribe Target",
                 [
-                    "Make sure this bot is an <b>Admin</b> in the Channel/Group first!",
+                    "Make sure this bot is an <b>Admin</b> (with <b>Invite Users</b> permission) in the Channel/Group first!",
+                    "<b>Supports Public, Private & Request-to-Join links!</b>",
+                    "",
                     "Then either:",
                     "1. <b>Forward a message</b> from the channel here, OR",
                     "2. Send <code>@username</code>, OR",
-                    "3. Send <code>-1001234567890 https://t.me/+inviteLink</code>",
+                    "3. For Private / Request-to-Join link, send:",
+                    "   <code>-1001234567890 https://t.me/+requestInviteLink</code>",
                 ],
             )
             await self._send_or_edit(chat_id, msg_id, text, markup([[btn("Cancel", callback_data="adm:fsub", style="danger")]]))
@@ -1871,7 +1874,7 @@ class AdminHandlersMixin:
                     await self.api.send_document_bytes(bkp_ch, raw, "PRE_WIPE_SAFETY_BACKUP.json", caption=quote("Automatic pre-wipe safety backup."), mime_type="application/json")
                 except Exception:
                     pass
-                for tbl in ("users", "fsub_targets", "promo_codes", "promo_claims", "deposits", "orders"):
+                for tbl in ("users", "fsub_targets", "fsub_join_requests", "promo_codes", "promo_claims", "deposits", "orders"):
                     self.db.conn.execute(f"DELETE FROM {tbl}")
                 self.db.conn.commit()
                 await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "check", "Factory Wipe Completed", ["Safety backup exported and operational tables cleared."]), markup([[btn("Admin Room", callback_data="adm:home", style="primary")]]))
@@ -2370,12 +2373,17 @@ class AdminHandlersMixin:
                 invite_url = pieces[1] if len(pieces) > 1 else ""
                 try:
                     info = await self.api.get_chat(chat_ident)
+                    if info.get("id"):
+                        chat_ident = str(info["id"])
                     title = str(info.get("title") or chat_ident)
                     target_type = "group" if info.get("type") in ("group", "supergroup") else "channel"
-                    if info.get("username"):
-                        invite_url = invite_url or f"https://t.me/{info['username']}"
+                    if info.get("username") and not invite_url:
+                        invite_url = f"https://t.me/{info['username']}"
                     else:
-                        visibility = "private"
+                        if invite_url and "/+" in invite_url:
+                            visibility = "private"
+                        elif not info.get("username"):
+                            visibility = "private"
                         if not invite_url:
                             invite_url = info.get("invite_link") or await self.api.export_chat_invite_link(chat_ident)
                 except Exception as exc:

@@ -270,6 +270,14 @@ test('buildPythonBotFiles generates 15-file enterprise bundle with Dynamic Coins
   assert.match(botPy, /async def _preload_user_pfp/);
   assert.match(botPy, /asyncio\.create_task\(self\._preload_user_pfp\(user_id\)\)/);
   assert.match(botPy, /preloaded_dp_id=preloaded_dp_id/);
+  assert.match(byPath.get('telegram_api.py') || '', /"chat_join_request"/);
+  assert.match(byPath.get('telegram_api.py') || '', /"chat_member"/);
+  assert.match(dbPy, /CREATE TABLE IF NOT EXISTS fsub_join_requests/);
+  assert.match(dbPy, /def record_fsub_join_request/);
+  assert.match(dbPy, /def has_fsub_join_request/);
+  assert.match(botPy, /async def handle_chat_join_request/);
+  assert.match(botPy, /elif "chat_join_request" in upd:/);
+  assert.match(botPy, /self\.db\.has_fsub_join_request/);
   assert.doesNotMatch(botPy, /config\.fmt_coins\([^)]+\)\s+\{.*cn|config\.fmt_coins\([^)]+\)\s+\{self\.db\.get_coin_name\(\)\}/);
 
   // Reflects dynamic config values

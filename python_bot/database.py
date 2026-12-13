@@ -70,6 +70,13 @@ class Database:
                 added_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS fsub_join_requests (
+                chat_identifier TEXT NOT NULL,
+                user_id INTEGER NOT NULL,
+                requested_at TEXT NOT NULL,
+                PRIMARY KEY (chat_identifier, user_id)
+            );
+
             CREATE TABLE IF NOT EXISTS promo_codes (
                 code TEXT PRIMARY KEY,
                 amount REAL NOT NULL,
@@ -1088,8 +1095,44 @@ class Database:
         self.conn.commit()
 
     def remove_fsub_target(self, target_id: int) -> None:
+        row = self.conn.execute("SELECT chat_identifier FROM fsub_targets WHERE id = ?", (target_id,)).fetchone()
         self.conn.execute("DELETE FROM fsub_targets WHERE id = ?", (target_id,))
+        if row and row["chat_identifier"]:
+            self.conn.execute("DELETE FROM fsub_join_requests WHERE LOWER(chat_identifier) = LOWER(?)", (str(row["chat_identifier"]),))
         self.conn.commit()
+
+    def record_fsub_join_request(self, chat_identifiers: list[str], user_id: int) -> None:
+        now = config.full_date_ist()
+        for ident in chat_identifiers:
+            clean = str(ident or "").strip()
+            if not clean:
+                continue
+            self.conn.execute(
+                "INSERT OR REPLACE INTO fsub_join_requests (chat_identifier, user_id, requested_at) VALUES (?, ?, ?)",
+                (clean.lower() if clean.startswith("@") else clean, int(user_id), now),
+            )
+        self.conn.commit()
+
+    def clear_fsub_join_request(self, chat_identifiers: list[str], user_id: int) -> None:
+        for ident in chat_identifiers:
+            clean = str(ident or "").strip()
+            if not clean:
+                continue
+            self.conn.execute(
+                "DELETE FROM fsub_join_requests WHERE LOWER(chat_identifier) = LOWER(?) AND user_id = ?",
+                (clean, int(user_id)),
+            )
+        self.conn.commit()
+
+    def has_fsub_join_request(self, chat_ident: str, user_id: int) -> bool:
+        clean = str(chat_ident or "").strip()
+        if not clean:
+            return False
+        row = self.conn.execute(
+            "SELECT 1 FROM fsub_join_requests WHERE LOWER(chat_identifier) = LOWER(?) AND user_id = ?",
+            (clean, int(user_id)),
+        ).fetchone()
+        return row is not None
 
     # ---------- Promo / Gift Codes ----------
     def create_promo(self, code: str, amount: float, max_uses: int, created_by: int) -> None:

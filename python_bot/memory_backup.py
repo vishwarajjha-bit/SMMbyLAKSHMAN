@@ -15,6 +15,7 @@ BACKUP_TABLES = [
     "settings",
     "admins",
     "fsub_targets",
+    "fsub_join_requests",
     "promo_codes",
     "promo_claims",
     "services_cache",

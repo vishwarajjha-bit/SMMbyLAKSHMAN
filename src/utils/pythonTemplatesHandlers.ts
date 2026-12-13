@@ -1373,11 +1373,14 @@ class AdminHandlersMixin:
                 "bolt",
                 "Add Force-Subscribe Target",
                 [
-                    "Make sure this bot is an <b>Admin</b> in the Channel/Group first!",
+                    "Make sure this bot is an <b>Admin</b> (with <b>Invite Users</b> permission) in the Channel/Group first!",
+                    "<b>Supports Public, Private & Request-to-Join links!</b>",
+                    "",
                     "Then either:",
                     "1. <b>Forward a message</b> from the channel here, OR",
                     "2. Send <code>@username</code>, OR",
-                    "3. Send <code>-1001234567890 https://t.me/+inviteLink</code>",
+                    "3. For Private / Request-to-Join link, send:",
+                    "   <code>-1001234567890 https://t.me/+requestInviteLink</code>",
                 ],
             )
             await self._send_or_edit(chat_id, msg_id, text, markup([[btn("Cancel", callback_data="adm:fsub", style="danger")]]))
@@ -1874,7 +1877,7 @@ class AdminHandlersMixin:
                     await self.api.send_document_bytes(bkp_ch, raw, "PRE_WIPE_SAFETY_BACKUP.json", caption=quote("Automatic pre-wipe safety backup."), mime_type="application/json")
                 except Exception:
                     pass
-                for tbl in ("users", "fsub_targets", "promo_codes", "promo_claims", "deposits", "orders"):
+                for tbl in ("users", "fsub_targets", "fsub_join_requests", "promo_codes", "promo_claims", "deposits", "orders"):
                     self.db.conn.execute(f"DELETE FROM {tbl}")
                 self.db.conn.commit()
                 await self._send_or_edit(chat_id, msg_id, premium_card(emojis, "check", "Factory Wipe Completed", ["Safety backup exported and operational tables cleared."]), markup([[btn("Admin Room", callback_data="adm:home", style="primary")]]))
@@ -2373,12 +2376,17 @@ class AdminHandlersMixin:
                 invite_url = pieces[1] if len(pieces) > 1 else ""
                 try:
                     info = await self.api.get_chat(chat_ident)
+                    if info.get("id"):
+                        chat_ident = str(info["id"])
                     title = str(info.get("title") or chat_ident)
                     target_type = "group" if info.get("type") in ("group", "supergroup") else "channel"
-                    if info.get("username"):
-                        invite_url = invite_url or f"https://t.me/{info['username']}"
+                    if info.get("username") and not invite_url:
+                        invite_url = f"https://t.me/{info['username']}"
                     else:
-                        visibility = "private"
+                        if invite_url and "/+" in invite_url:
+                            visibility = "private"
+                        elif not info.get("username"):
+                            visibility = "private"
                         if not invite_url:
                             invite_url = info.get("invite_link") or await self.api.export_chat_invite_link(chat_ident)
                 except Exception as exc:
@@ -3743,16 +3751,60 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
             logger.warning("Log channel send failed: %s", exc)
 
     # ==================== FORCE-SUBSCRIBE & GATES ====================
+    async def handle_chat_join_request(self, req: dict[str, Any]) -> None:
+        """Record Request-to-Join F-Sub requests immediately when user taps Request to Join."""
+        chat = req.get("chat") or {}
+        from_user = req.get("from") or {}
+        uid = int(from_user.get("id") or 0)
+        if not uid:
+            return
+        idents: list[str] = []
+        if chat.get("id") is not None:
+            idents.append(str(chat["id"]))
+        uname = str(chat.get("username") or "").strip().lstrip("@")
+        if uname:
+            idents.append(f"@{uname.lower()}")
+        if idents:
+            self.db.record_fsub_join_request(idents, uid)
+            logger.info("Recorded F-Sub join request: user=%s chat=%s", uid, idents[0])
+
+    async def handle_chat_member_update(self, update: dict[str, Any]) -> None:
+        """Clear saved join-request entry if a user later leaves or is kicked from an F-Sub channel."""
+        chat = update.get("chat") or {}
+        new_m = update.get("new_chat_member") or {}
+        u = new_m.get("user") or {}
+        uid = int(u.get("id") or 0)
+        status = str(new_m.get("status") or "")
+        if not uid or status not in ("left", "kicked"):
+            return
+        idents: list[str] = []
+        if chat.get("id") is not None:
+            idents.append(str(chat["id"]))
+        uname = str(chat.get("username") or "").strip().lstrip("@")
+        if uname:
+            idents.append(f"@{uname.lower()}")
+        if idents:
+            self.db.clear_fsub_join_request(idents, uid)
+
     async def check_fsub(self, user_id: int) -> list[dict[str, Any]]:
         if self.db.is_admin(user_id):
             return []
         targets = self.db.list_fsub_targets()
         missing: list[dict[str, Any]] = []
         for t in targets:
+            ident = str(t["chat_identifier"])
+            # 1. Verify Request-to-Join F-Sub (user already sent join request to this channel)
+            if self.db.has_fsub_join_request(ident, user_id):
+                continue
+            # 2. Verify live membership via Telegram getChatMember
             try:
-                member = await self.api.get_chat_member(t["chat_identifier"], user_id)
-                if member.get("status") not in ("member", "administrator", "creator", "restricted"):
-                    missing.append(t)
+                member = await self.api.get_chat_member(ident, user_id)
+                st = member.get("status")
+                if st in ("member", "administrator", "creator"):
+                    continue
+                if st == "restricted" and member.get("is_member", True):
+                    continue
+                missing.append(t)
             except Exception:
                 missing.append(t)
         return missing
@@ -6338,6 +6390,10 @@ class SmmVaultEnterpriseBot(AdminHandlersMixin):
                             asyncio.create_task(self._safe_call(self.handle_callback(upd["callback_query"])))
                         elif "message" in upd:
                             asyncio.create_task(self._safe_call(self.handle_message(upd["message"])))
+                        elif "chat_join_request" in upd:
+                            asyncio.create_task(self._safe_call(self.handle_chat_join_request(upd["chat_join_request"])))
+                        elif "chat_member" in upd:
+                            asyncio.create_task(self._safe_call(self.handle_chat_member_update(upd["chat_member"])))
                     self.db.set_setting("last_update_id", str(self._last_offset))
         finally:
             await self.api.close()
